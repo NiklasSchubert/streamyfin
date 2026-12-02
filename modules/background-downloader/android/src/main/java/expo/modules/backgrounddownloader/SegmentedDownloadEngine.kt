@@ -73,10 +73,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
   /** Cancel for a job that may not be running in this process: its checkpoint names the encodes to stop. */
   fun discard(destinationPath: String, headers: Map<String, String>?) {
     val running = jobs.values.firstOrNull { it.files.destinationPath == destinationPath }
-    if (running != null) {
-      running.stop(discard = true)
-      return
-    }
+    if (running != null && running.stop(discard = true)) return
     Thread({
       val files = SegmentedFiles(destinationPath)
       files.loadCheckpoint()?.let { stopEncodes(withCurrentSession(it), headers.orEmpty()) }
@@ -95,7 +92,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         val request = requestBuilder(url, headers).delete().build()
         client.newCall(request).execute().use { it.isSuccessful }
       } catch (e: Exception) {
-        Log.w(TAG, "Stopping encode failed, kept queued: ${e.message}")
+        Log.w(TAG, "Stopping encode failed, kept queued: ${redactCredentials(e.toString())}")
         false
       }
     }
@@ -112,6 +109,12 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
 
   private class Failure(message: String) : Exception(message)
 
+  private sealed class Outcome {
+    object Completed : Outcome()
+    object Stopped : Outcome()
+    class Failed(val message: String) : Outcome()
+  }
+
   private sealed class Fetch {
     class Body(val bytes: ByteArray) : Fetch()
     class HttpError(val code: Int) : Fetch()
@@ -126,37 +129,63 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     private val headers: Map<String, String>,
     private val listener: SegmentedDownloadListener
   ) : Runnable {
-    @Volatile private var stopRequested = false
-    @Volatile private var discardOnStop = false
+    private val lifecycle = JobLifecycle()
     private val currentCall = AtomicReference<Call?>()
     private val network = NetworkWatcher(connectivity)
     /** Last checkpoint written, for the encodes to stop when the job ends early. */
     @Volatile private var checkpoint: SegmentedCheckpoint? = null
 
-    fun stop(discard: Boolean) {
-      if (discard) discardOnStop = true
-      stopRequested = true
+    /** @return false when the job has already ended and left its files for the caller */
+    fun stop(discard: Boolean): Boolean {
+      if (!lifecycle.requestStop(discard)) return false
       currentCall.get()?.cancel()
+      return true
     }
 
     override fun run() {
       network.register()
       try {
+        report(execute())
+      } finally {
+        release()
+      }
+    }
+
+    private fun execute(): Outcome =
+      try {
         claimDestination()
         download()
+        Outcome.Completed
       } catch (e: Stopped) {
-        if (discardOnStop) discardEverything()
-        Log.d(TAG, "Stopped: taskId=$taskId, discarded=$discardOnStop")
+        Outcome.Stopped
       } catch (e: Exception) {
-        val message = (e as? Failure)?.message ?: "Segmented download failed: ${e.message}"
-        Log.e(TAG, "Failed: taskId=$taskId, ${redactCredentials(message)}", e)
+        // Exception text can quote a URL, and the module logs and forwards the error as given.
+        val message = redactCredentials((e as? Failure)?.message ?: "Segmented download failed: $e")
+        Log.e(TAG, "Failed: taskId=$taskId, $message")
         stopEncodesOnFailure()
-        listener.onError(message)
-      } finally {
-        activeDestinations.remove(files.destinationPath, this)
-        network.unregister()
-        jobs.remove(taskId, this)
+        Outcome.Failed(message)
       }
+
+    /** Ends the job before any event, so a cancel sent in reaction finds it ended and cleans up itself. */
+    private fun report(outcome: Outcome) {
+      val discard = lifecycle.end()
+      jobs.remove(taskId, this)
+      // A completed file is already in place; the module deletes it when its task was cancelled.
+      val discardsFiles = discard && outcome !is Outcome.Completed
+      if (discardsFiles) discardEverything()
+      release()
+      when (outcome) {
+        is Outcome.Completed -> listener.onComplete(files.destinationPath)
+        is Outcome.Failed -> if (!discardsFiles) listener.onError(outcome.message)
+        is Outcome.Stopped -> Log.d(TAG, "Stopped: taskId=$taskId, discarded=$discardsFiles")
+      }
+    }
+
+    private fun release() {
+      lifecycle.end()
+      jobs.remove(taskId, this)
+      activeDestinations.remove(files.destinationPath, this)
+      network.unregister()
     }
 
     /** A job stopped by a module reload may still be writing when its successor starts. */
@@ -229,7 +258,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
           }
           is Fetch.ConnectionLost -> {
             connectionFailures++
-            Log.w(TAG, "Segment ${request.index} lost: ${fetched.cause.message}")
+            Log.w(TAG, "Segment ${request.index} lost: ${redactCredentials(fetched.cause.toString())}")
             cp = resume(cp, ResumeCause.CONNECTION, SegmentedDownloadLogic.retryDelayMs(connectionFailures))
           }
         }
@@ -294,7 +323,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     private fun fetch(url: String): Fetch {
       val call = client.newCall(requestBuilder(url, headers).build())
       currentCall.set(call)
-      if (stopRequested) call.cancel()
+      if (lifecycle.stopRequested) call.cancel()
       return try {
         call.execute().use { response ->
           if (!response.isSuccessful) return Fetch.HttpError(response.code)
@@ -346,8 +375,8 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         is ResumeOutcome.Fail -> throw Failure(outcome.message)
         is ResumeOutcome.Continue -> outcome.checkpoint
       }
-      files.truncatePart(next.bytesCommitted)
-      save(next)
+      files.rollBackTo(next)
+      checkpoint = next
       sleepUnlessStopped(delayMs)
       awaitNetwork()
       return save(stopEncodes(next, headers))
@@ -360,7 +389,6 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
       checkpoint = null
       files.deleteCheckpoint()
       Log.i(TAG, "Completed: taskId=$taskId, bytes=${cp.bytesCommitted}")
-      listener.onComplete(files.destinationPath)
     }
 
     private fun save(cp: SegmentedCheckpoint): SegmentedCheckpoint {
@@ -370,7 +398,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     }
 
     private fun ensureRunning() {
-      if (stopRequested) throw Stopped()
+      if (lifecycle.stopRequested) throw Stopped()
     }
 
     private fun sleepUnlessStopped(durationMs: Long) {
@@ -425,7 +453,17 @@ internal class SegmentedFiles(val destinationPath: String) {
     }
   }
 
-  fun truncatePart(length: Long) {
+  /**
+   * Checkpoint first: a kill before the truncate leaves a longer .part, which the next resume
+   * truncates; the reverse order leaves a checkpoint the .part cannot satisfy, and the download
+   * starts over.
+   */
+  fun rollBackTo(cp: SegmentedCheckpoint) {
+    saveCheckpoint(cp)
+    truncatePart(cp.bytesCommitted)
+  }
+
+  private fun truncatePart(length: Long) {
     if (!part.exists()) return
     RandomAccessFile(part, "rw").use { file ->
       if (file.length() > length) file.setLength(length)
