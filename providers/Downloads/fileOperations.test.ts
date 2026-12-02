@@ -128,6 +128,22 @@ describe("deletePendingDownloadFiles", () => {
     expect(fakeFiles.deleted()).toEqual([`${VIDEO}.part`]);
   });
 
+  // A segmented download resumes from its `.part` and checkpoint after a kill. They go through
+  // native with the encodes the checkpoint names (videoTransfer.ts), never through this cleanup.
+  it("leaves the partial file and checkpoint of a segmented download to native", () => {
+    const ts = `${DOCUMENTS}/show_s01e01.ts`;
+    fakeFiles.add(...SIDECARS, `${ts}.part`, `${ts}.segmented.json`);
+
+    deletePendingDownloadFiles(
+      makeRecord({ videoFileName: "show_s01e01.ts", segmented: true }),
+    );
+
+    expect(fakeFiles.remaining()).toEqual([
+      `${ts}.part`,
+      `${ts}.segmented.json`,
+    ]);
+  });
+
   it("removes a video that landed at its final path", () => {
     fakeFiles.add(VIDEO);
 

@@ -4,6 +4,7 @@ import { toast } from "sonner-native";
 import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadProgressEvent,
   DownloadStartedEvent,
 } from "@/modules";
 import { DOCUMENTS, fakeFiles } from "@/test-utils/fileSystem";
@@ -13,18 +14,25 @@ import { clearMmkv } from "@/test-utils/mmkv";
 // are what says whether a completed file belongs to anything.
 const mockListeners: {
   started?: (event: DownloadStartedEvent) => void;
+  progress?: (event: DownloadProgressEvent) => void;
   complete?: (event: DownloadCompleteEvent) => Promise<void>;
   error?: (event: DownloadErrorEvent) => Promise<void>;
 } = {};
 const mockCancelDownload = jest.fn();
+const mockCancelSegmentedDownload = jest.fn();
 jest.mock("@/modules", () => ({
   BackgroundDownloader: {
     cancelDownload: (taskId: number) => mockCancelDownload(taskId),
+    cancelSegmentedDownload: (...args: unknown[]) =>
+      mockCancelSegmentedDownload(...args),
     addStartedListener: (listener: typeof mockListeners.started) => {
       mockListeners.started = listener;
       return { remove: () => {} };
     },
-    addProgressListener: () => ({ remove: () => {} }),
+    addProgressListener: (listener: typeof mockListeners.progress) => {
+      mockListeners.progress = listener;
+      return { remove: () => {} };
+    },
     addErrorListener: (listener: typeof mockListeners.error) => {
       mockListeners.error = listener;
       return { remove: () => {} };
@@ -56,6 +64,7 @@ import {
   type PendingDownload,
   savePendingDownload,
 } from "../pendingDownloads";
+import type { JobStatus } from "../types";
 import { getDownloadToastId } from "../utils";
 import { useDownloadEventHandlers } from "./useDownloadEventHandlers";
 
@@ -102,11 +111,15 @@ const started: DownloadStartedEvent = {
 const listenerFor = async <K extends keyof typeof mockListeners>(
   name: K,
   removeProcess = jest.fn(),
+  {
+    processes = [],
+    updateProcess = jest.fn(),
+  }: { processes?: JobStatus[]; updateProcess?: jest.Mock } = {},
 ) => {
   await renderHook(() =>
     useDownloadEventHandlers({
-      processes: [],
-      updateProcess: jest.fn(),
+      processes,
+      updateProcess,
       removeProcess,
     }),
   );
@@ -333,5 +346,100 @@ describe("a download that fails", () => {
       description: "The server could not convert Neverland.",
       duration: DOWNLOAD_FAILURE_TOAST_DURATION_MS,
     });
+  });
+});
+
+describe("a segmented download", () => {
+  const TS = `${DOCUMENTS}/show_s01e01.ts`;
+  const segmentedRecord: PendingDownload = {
+    ...record,
+    inputUrl: "https://jellyfin.example/videos/item-1/master.m3u8",
+    videoFileName: "show_s01e01.ts",
+    segmented: true,
+    itemRuntimeTicks: 17_452_160_000,
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockCancelSegmentedDownload.mockClear();
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  // Native retries connection losses itself and reports the failure that ends the job: that is
+  // when the partial file and checkpoint go, with the server encodes the checkpoint names.
+  it("is discarded through native when it fails", async () => {
+    savePendingDownload(segmentedRecord);
+    fakeFiles.add(`${TS}.part`, `${TS}.segmented.json`);
+    const updateProcess = jest.fn();
+    const error = await listenerFor("error", jest.fn(), { updateProcess });
+
+    await error({ taskId: 7, itemId: "item-1", error: "Unusable playlist" });
+
+    expect(mockCancelSegmentedDownload).toHaveBeenCalledWith(
+      "/documents/show_s01e01.ts",
+      undefined,
+    );
+    expect(fakeFiles.deleted()).toEqual([]);
+    expect(getPendingDownload("item-1")).toBeUndefined();
+    expect(updateProcess).toHaveBeenCalledWith("item-1", { status: "error" });
+  });
+
+  // The download carries on under its current task; an error of an earlier one must not take
+  // its card, record or checkpoint.
+  it("keeps downloading when another task of the item fails", async () => {
+    savePendingDownload({ ...segmentedRecord, taskId: 8 });
+    const updateProcess = jest.fn();
+    const removeProcess = jest.fn();
+    const error = await listenerFor("error", removeProcess, { updateProcess });
+
+    await error({ taskId: 7, itemId: "item-1", error: "Unusable playlist" });
+    jest.runOnlyPendingTimers();
+
+    expect(getPendingDownload("item-1")).toMatchObject({ taskId: 8 });
+    expect(mockCancelSegmentedDownload).not.toHaveBeenCalled();
+    expect(updateProcess).not.toHaveBeenCalled();
+    expect(removeProcess).not.toHaveBeenCalled();
+  });
+
+  // Native sends no total size, only the share of the runtime fetched.
+  it("shows native's share of the runtime and the size it extrapolates", async () => {
+    const updateProcess = jest.fn();
+    const process: JobStatus = {
+      id: "item-1",
+      inputUrl: segmentedRecord.inputUrl,
+      item,
+      itemId: "item-1",
+      deviceId: "device",
+      progress: 0,
+      status: "downloading",
+      timestamp: new Date(),
+      mediaSource: {},
+      maxBitrate: record.maxBitrate,
+      segmented: true,
+    };
+    const progress = await listenerFor("progress", jest.fn(), {
+      processes: [process],
+      updateProcess,
+    });
+
+    progress({
+      taskId: 7,
+      itemId: "item-1",
+      bytesWritten: 50_000_000,
+      totalBytes: -1,
+      progress: 0.25,
+    });
+
+    expect(updateProcess).toHaveBeenCalledWith(
+      "item-1",
+      expect.objectContaining({
+        progress: 25,
+        estimatedTotalSizeBytes: 200_000_000,
+      }),
+    );
   });
 });
