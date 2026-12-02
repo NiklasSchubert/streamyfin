@@ -95,7 +95,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         val request = requestBuilder(url, headers).delete().build()
         client.newCall(request).execute().use { it.isSuccessful }
       } catch (e: Exception) {
-        Log.w(TAG, "Stopping encode failed, kept queued: ${e.message}")
+        Log.w(TAG, "Stopping encode failed, kept queued: ${redactCredentials(e.toString())}")
         false
       }
     }
@@ -148,8 +148,9 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         if (discardOnStop) discardEverything()
         Log.d(TAG, "Stopped: taskId=$taskId, discarded=$discardOnStop")
       } catch (e: Exception) {
-        val message = (e as? Failure)?.message ?: "Segmented download failed: ${e.message}"
-        Log.e(TAG, "Failed: taskId=$taskId, ${redactCredentials(message)}", e)
+        // Exception text can quote a URL, and the module logs and forwards the error as given.
+        val message = redactCredentials((e as? Failure)?.message ?: "Segmented download failed: $e")
+        Log.e(TAG, "Failed: taskId=$taskId, $message")
         stopEncodesOnFailure()
         listener.onError(message)
       } finally {
@@ -229,7 +230,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
           }
           is Fetch.ConnectionLost -> {
             connectionFailures++
-            Log.w(TAG, "Segment ${request.index} lost: ${fetched.cause.message}")
+            Log.w(TAG, "Segment ${request.index} lost: ${redactCredentials(fetched.cause.toString())}")
             cp = resume(cp, ResumeCause.CONNECTION, SegmentedDownloadLogic.retryDelayMs(connectionFailures))
           }
         }
