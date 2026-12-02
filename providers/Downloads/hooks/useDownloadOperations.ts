@@ -8,7 +8,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner-native";
 import type { Bitrate } from "@/components/BitrateSelector";
 import useImageStorage from "@/hooks/useImageStorage";
-import { BackgroundDownloader } from "@/modules";
 import { getJellyfinHeadersForUrl } from "@/utils/customHeaders";
 import { getOrSetDeviceId } from "@/utils/device";
 import useDownloadHelper from "@/utils/download";
@@ -38,7 +37,13 @@ import {
   getSegmentedDownloadInfo,
 } from "../segmentedDownload";
 import type { JobStatus } from "../types";
-import { getDownloadToastId, uriToFilePath } from "../utils";
+import { getDownloadToastId } from "../utils";
+import {
+  cancelVideoTransfer,
+  discardSegmentedTransfer,
+  enqueueVideoTransfer,
+  type VideoTransfer,
+} from "../videoTransfer";
 import { clearSpeedData } from "./useDownloadSpeedCalculator";
 
 /**
@@ -188,10 +193,7 @@ export function useDownloadOperations({
         // Add to processes. From here on the card, and its cancel button, is on screen.
         setProcesses((prev) => [...prev, jobStatus]);
 
-        // Generate destination path
         const videoFileName = buildVideoFileName(item, segmented);
-        const videoFile = new File(Paths.document, videoFileName);
-        const destinationPath = uriToFilePath(videoFile.uri);
 
         console.log(`[DOWNLOAD] Starting video: ${item.Name}`);
         console.log(
@@ -256,23 +258,21 @@ export function useDownloadOperations({
           itemRuntimeTicks,
         });
 
-        // Start the download using enqueueDownload for sequential processing
-        const taskId = await BackgroundDownloader.enqueueDownload(
-          downloadUrl,
-          destinationPath,
+        const transfer: VideoTransfer = {
+          inputUrl: downloadUrl,
+          videoFileName,
+          segmented,
+          itemRuntimeTicks,
           activityMetadata,
-          getJellyfinHeadersForUrl(downloadUrl, api?.basePath),
-        );
+        };
+        const headers = getJellyfinHeadersForUrl(downloadUrl, api?.basePath);
+        const taskId = await enqueueVideoTransfer(transfer, headers);
 
         // A cancel while native was taking the download found the record, so the files are
         // gone, but not the task id: it could only try the queue, where the download was not
         // yet, or no longer.
         if (start.cancelled) {
-          if (taskId !== -1) {
-            BackgroundDownloader.cancelDownload(taskId);
-          } else {
-            BackgroundDownloader.cancelQueuedDownload(downloadUrl);
-          }
+          cancelVideoTransfer(transfer, taskId, headers);
           return;
         }
 
@@ -319,6 +319,12 @@ export function useDownloadOperations({
           const record = getPendingDownload(item.Id);
           removePendingDownload(item.Id);
           removeProcess(item.Id);
+          if (record) {
+            discardSegmentedTransfer(
+              record,
+              getJellyfinHeadersForUrl(record.inputUrl, api?.basePath),
+            );
+          }
           // A start that fails before the record is saved has still written its subtitles
           // and trickplay sheets.
           deletePendingDownloadFiles(
@@ -350,12 +356,14 @@ export function useDownloadOperations({
 
       const record = getPendingDownload(id);
 
-      if (record?.status === "downloading" && record.taskId !== undefined) {
-        // Cancel active download by taskId
-        BackgroundDownloader.cancelDownload(record.taskId);
-      } else if (record) {
-        // Still queued natively — cancel by URL
-        BackgroundDownloader.cancelQueuedDownload(record.inputUrl);
+      if (record) {
+        const runningTaskId =
+          record.status === "downloading" ? record.taskId : undefined;
+        cancelVideoTransfer(
+          record,
+          runningTaskId,
+          getJellyfinHeadersForUrl(record.inputUrl, api?.basePath),
+        );
       }
 
       removePendingDownload(id);
@@ -376,7 +384,7 @@ export function useDownloadOperations({
       }
       toast.info(t("home.downloads.toasts.download_cancelled"));
     },
-    [removeProcess, t],
+    [api, removeProcess, t],
   );
 
   const deleteFile = useCallback(

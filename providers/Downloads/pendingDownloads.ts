@@ -123,7 +123,9 @@ export function removePendingDownload(itemId: string): void {
  * cleaned what the server sends can still carry a path, and this URI is where native writes the
  * video and what a finished download later deletes.
  */
-export function pendingDownloadFileUri(record: PendingDownload): string {
+export function pendingDownloadFileUri(
+  record: Pick<PendingDownload, "videoFileName">,
+): string {
   if (!isPlainFileName(record.videoFileName)) {
     throw new Error("Pending download has an unsafe video file name");
   }

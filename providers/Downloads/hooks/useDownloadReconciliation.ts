@@ -11,12 +11,16 @@ import {
   getPendingDownload,
   getPendingDownloads,
   type PendingDownload,
-  pendingDownloadFileUri,
   removePendingDownload,
   updatePendingDownload,
 } from "../pendingDownloads";
 import type { JobStatus } from "../types";
-import { isPlainFileName, uriToFilePath } from "../utils";
+import { isPlainFileName } from "../utils";
+import {
+  discardSegmentedTransfer,
+  enqueueVideoTransfer,
+  hasSegmentedCheckpoint,
+} from "../videoTransfer";
 
 interface UseDownloadReconciliationProps {
   setProcesses: (updater: (prev: JobStatus[]) => JobStatus[]) => void;
@@ -50,6 +54,7 @@ function jobFromRecord(
     previewSegments: record.previewSegments,
     audioStreamIndex: record.audioStreamIndex,
     subtitleStreamIndex: record.subtitleStreamIndex,
+    segmented: record.segmented,
   };
 }
 
@@ -62,16 +67,13 @@ async function reEnqueue(
   headers?: Record<string, string>,
 ): Promise<boolean> {
   try {
-    const destinationPath = uriToFilePath(pendingDownloadFileUri(record));
-    const taskId = await BackgroundDownloader.enqueueDownload(
-      record.inputUrl,
-      destinationPath,
-      record.activityMetadata,
-      headers,
-    );
-    if (taskId !== -1) {
-      updatePendingDownload(record.itemId, { status: "downloading", taskId });
-    }
+    const taskId = await enqueueVideoTransfer(record, headers);
+    // A task id of the dead runtime would make that task's events look like this one's.
+    const restarted: Partial<PendingDownload> =
+      taskId === -1
+        ? { status: "queued", taskId: undefined }
+        : { status: "downloading", taskId };
+    updatePendingDownload(record.itemId, restarted);
     return true;
   } catch (error) {
     // Dropping the record permanently loses the download without any user
@@ -80,6 +82,7 @@ async function reEnqueue(
       itemType: record.item?.Type,
     });
     removePendingDownload(record.itemId);
+    discardSegmentedTransfer(record, headers);
     deletePendingDownloadFiles(record);
     return false;
   }
@@ -96,8 +99,11 @@ async function reEnqueue(
  * - still queued natively (iOS persists its queue and re-arms it on launch) → resurrect the UI
  *   process as queued; native starts it when its turn comes. Custom proxy headers don't survive
  *   that persistence, so a download that needs them is re-queued with them
+ * - video file exists, and no segmented checkpoint is left → the download finished while JS was
+ *   dead; finalize it into the database
  * - never started (`queued`) and native lost it (Android process death) → re-enqueue as a backstop
- * - video file exists → the download finished while JS was dead; finalize it into the database
+ * - segmented, started or not → re-enqueue; native continues from the checkpoint when there is one,
+ *   so a download interrupted by a kill picks up where its data ends
  * - started but no task and no file → genuinely lost (e.g. force-quit cancels background
  *   transfers); drop the record
  */
@@ -171,7 +177,13 @@ export function useDownloadReconciliation({
         const file = isPlainFileName(record.videoFileName)
           ? new File(Paths.document, record.videoFileName)
           : undefined;
-        if (file?.exists && (file.size ?? 0) > 0) {
+        // A checkpoint means the transfer is not done, even with a file under its name: another
+        // item's finished download can share it (see namesUsedByOthers).
+        const isFinished =
+          !hasSegmentedCheckpoint(record) &&
+          !!file?.exists &&
+          (file.size ?? 0) > 0;
+        if (isFinished) {
           console.log(
             `[RECONCILE] Completed while app was dead: ${record.item.Name}`,
           );
@@ -180,10 +192,12 @@ export function useDownloadReconciliation({
           continue;
         }
 
-        if (record.status === "queued") {
+        if (record.status === "queued" || record.segmented) {
           // Backstop: native lost the queued item (Android queue dies with the process; on iOS
           // this only fires if the persisted queue failed to restore).
-          console.log(`[RECONCILE] Re-enqueueing: ${record.item.Name}`);
+          console.log(
+            `[RECONCILE] ${record.segmented ? "Resuming" : "Re-enqueueing"}: ${record.item.Name}`,
+          );
           if (await reEnqueue(record, getHeadersForUrl(record.inputUrl, {}))) {
             restored.push(jobFromRecord(record, "queued"));
           }

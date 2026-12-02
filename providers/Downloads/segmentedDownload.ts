@@ -31,3 +31,21 @@ export function buildVideoFileName(
   const extension = segmented ? "ts" : "mp4";
   return `${generateFilename(item)}.${extension}`;
 }
+
+/**
+ * A segmented download's card, from native's share of the runtime fetched. The bytes so far over
+ * that share extrapolate the size, which no bitrate estimate gets as close to.
+ *
+ * @param fraction - 0 to 1
+ */
+export function segmentedProgress(
+  bytesWritten: number,
+  fraction: number,
+): { progress: number; estimatedTotalBytes?: number } {
+  const progress = Math.min(Math.floor(fraction * 100), 99);
+  const canExtrapolate = fraction > 0 && bytesWritten > 0;
+  const estimatedTotalBytes = canExtrapolate
+    ? Math.round(bytesWritten / fraction)
+    : undefined;
+  return { progress, estimatedTotalBytes };
+}

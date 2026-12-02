@@ -15,8 +15,10 @@ import { clearMmkv } from "@/test-utils/mmkv";
 // The pending records are real, over the MMKV double: they are what cancel reads its files from.
 const mockDownloader = {
   enqueueDownload: jest.fn(),
+  enqueueSegmentedDownload: jest.fn(),
   cancelDownload: jest.fn(),
   cancelQueuedDownload: jest.fn(),
+  cancelSegmentedDownload: jest.fn(),
 };
 jest.mock("@/modules", () => ({
   get BackgroundDownloader() {
@@ -138,6 +140,7 @@ beforeEach(() => {
   resetAllSpeedData();
   jest.clearAllMocks();
   mockDownloader.enqueueDownload.mockResolvedValue(7);
+  mockDownloader.enqueueSegmentedDownload.mockResolvedValue(7);
   mockBuildDownloadActivityMetadata.mockResolvedValue(undefined);
   mockDownloadAdditionalAssets.mockImplementation(async () => writeSidecars());
   jest.spyOn(console, "log").mockImplementation(() => {});
@@ -163,6 +166,34 @@ describe("cancelDownload", () => {
     expect(getPendingDownload("item-1")).toBeUndefined();
     expect(removeProcess).toHaveBeenCalledWith("item-1");
     expect(fakeFiles.remaining()).toEqual([]);
+  });
+
+  // A segmented download continues from its `.part` and checkpoint, so only a cancel may take
+  // them, and it goes through native: the checkpoint names the server encodes to stop.
+  it("discards a segmented download's partial file through native and its sidecars itself", async () => {
+    const ts = `${DOCUMENTS}/show_s01e01.ts`;
+    const { operations } = await renderOperations();
+    await act(() =>
+      operations.startBackgroundDownload(
+        url,
+        { ...item, RunTimeTicks: 17_452_160_000 },
+        { ...mediaSource, TranscodingUrl: url, TranscodingSubProtocol: "hls" },
+        maxBitrate,
+      ),
+    );
+    fakeFiles.add(`${ts}.part`, `${ts}.segmented.json`);
+
+    await act(() => operations.cancelDownload("item-1"));
+
+    expect(mockDownloader.cancelSegmentedDownload).toHaveBeenCalledWith(
+      "/documents/show_s01e01.ts",
+      undefined,
+    );
+    expect(mockDownloader.cancelDownload).not.toHaveBeenCalled();
+    expect(fakeFiles.remaining()).toEqual([
+      `${ts}.part`,
+      `${ts}.segmented.json`,
+    ]);
   });
 
   // A download that already finished has no pending record. Its card lingers for a moment, and
@@ -524,8 +555,13 @@ describe("startBackgroundDownload", () => {
       ),
     );
 
-    expect(mockDownloader.enqueueDownload.mock.calls[0][1]).toBe(
+    expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+    expect(mockDownloader.enqueueSegmentedDownload).toHaveBeenCalledWith(
+      url,
       "/documents/show_s01e01.ts",
+      17_452_160_000,
+      expect.objectContaining({ itemId: "item-1" }),
+      undefined,
     );
     expect(getPendingDownload("item-1")).toMatchObject({
       videoFileName: "show_s01e01.ts",

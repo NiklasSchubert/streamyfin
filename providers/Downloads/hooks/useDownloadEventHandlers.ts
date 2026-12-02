@@ -13,6 +13,7 @@ import type {
   DownloadStartedEvent,
 } from "@/modules";
 import { BackgroundDownloader } from "@/modules";
+import { getHeadersForUrl } from "@/utils/customHeaders";
 import { logAndCaptureError, writeToLog } from "@/utils/log";
 import {
   classifyDownloadError,
@@ -32,8 +33,10 @@ import {
   removePendingDownload,
   updatePendingDownload,
 } from "../pendingDownloads";
+import { segmentedProgress } from "../segmentedDownload";
 import type { JobStatus } from "../types";
 import { filePathToUri, getDownloadToastId } from "../utils";
+import { discardSegmentedTransfer } from "../videoTransfer";
 import {
   addSpeedDataPoint,
   calculateSpeed,
@@ -133,6 +136,7 @@ export function useDownloadEventHandlers({
         const isTranscoding = !(
           event.totalBytes > 0 && Number.isFinite(event.totalBytes)
         );
+        const process = processes.find((p) => p.id === processId);
 
         // Calculate total size - use actual from server or estimate from bitrate
         let estimatedTotalBytes: number | undefined;
@@ -141,7 +145,6 @@ export function useDownloadEventHandlers({
           estimatedTotalBytes = event.totalBytes;
         } else {
           // Transcoding - estimate from bitrate
-          const process = processes.find((p) => p.id === processId);
           if (process) {
             const { estimateTranscodeSize } = require("@/utils/downloadSize");
             estimatedTotalBytes = estimateTranscodeSize(
@@ -166,6 +169,15 @@ export function useDownloadEventHandlers({
         } else {
           // No way to calculate progress
           progress = 0;
+        }
+        if (process?.segmented) {
+          const segmented = segmentedProgress(
+            event.bytesWritten,
+            event.progress,
+          );
+          progress = segmented.progress;
+          estimatedTotalBytes =
+            segmented.estimatedTotalBytes ?? estimatedTotalBytes;
         }
 
         // Only log when crossing 10% milestones (not on every update at that milestone)
@@ -286,6 +298,11 @@ export function useDownloadEventHandlers({
 
         const record = getPendingDownload(itemId);
         if (!record) return;
+        // Native retries a segmented job's connection losses itself and reports only the failure
+        // that ends it, so an error from another task of the item is not this download's.
+        const isFromOtherTask =
+          record.taskId !== undefined && record.taskId !== event.taskId;
+        if (record.segmented && isFromOtherTask) return;
 
         // User-environment failures stay in the local log; the rest is
         // reported once per distinct error per session, however many queued
@@ -301,6 +318,7 @@ export function useDownloadEventHandlers({
         }
 
         removePendingDownload(itemId);
+        discardSegmentedTransfer(record, getHeadersForUrl(record.inputUrl, {}));
         deletePendingDownloadFiles(record);
         updateProcess(itemId, { status: "error" });
 

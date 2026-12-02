@@ -5,6 +5,7 @@ import type {
 import {
   buildVideoFileName,
   getSegmentedDownloadInfo,
+  segmentedProgress,
 } from "./segmentedDownload";
 
 const episode: BaseItemDto = {
@@ -62,5 +63,30 @@ describe("getSegmentedDownloadInfo", () => {
       false,
     );
     expect(getSegmentedDownloadInfo(episode, original).segmented).toBe(false);
+  });
+});
+
+describe("segmentedProgress", () => {
+  // Native reports the share of the runtime fetched and no total size.
+  test("shows the share of the runtime fetched", () => {
+    expect(segmentedProgress(50_000_000, 0.254).progress).toBe(25);
+  });
+
+  // 100 is for the completion event, after the file is in place.
+  test("stays below 100 until the download completes", () => {
+    expect(segmentedProgress(200_000_000, 1).progress).toBe(99);
+  });
+
+  test("extrapolates the total size from the bytes so far", () => {
+    expect(segmentedProgress(50_000_000, 0.25).estimatedTotalBytes).toBe(
+      200_000_000,
+    );
+  });
+
+  test("has no size estimate before the first segment", () => {
+    expect(segmentedProgress(0, 0)).toEqual({
+      progress: 0,
+      estimatedTotalBytes: undefined,
+    });
   });
 });

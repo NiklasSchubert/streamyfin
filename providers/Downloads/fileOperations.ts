@@ -144,7 +144,7 @@ export function deleteAllAssociatedFiles(item: DownloadedItem): void {
  */
 type AbandonedDownload = Pick<
   PendingDownload,
-  "itemId" | "item" | "mediaSource"
+  "itemId" | "item" | "mediaSource" | "segmented"
 > & { videoFileName?: string };
 
 /**
@@ -166,11 +166,15 @@ export function deletePendingDownloadFiles(download: AbandonedDownload): void {
 
     if (names.video && !usedElsewhere.has(names.video)) {
       removeFromDocuments(File, names.video, "Video file");
-      removeFromDocuments(
-        File,
-        `${names.video}${DOWNLOAD_PART_FILE_SUFFIX}`,
-        "Partial video file",
-      );
+      // A segmented download's partial file is what it resumes from. It goes with its
+      // checkpoint, through discardSegmentedTransfer, and only on a cancel or a final failure.
+      if (!download.segmented) {
+        removeFromDocuments(
+          File,
+          `${names.video}${DOWNLOAD_PART_FILE_SUFFIX}`,
+          "Partial video file",
+        );
+      }
     }
     deleteSidecars(names, usedElsewhere);
   } catch (error) {
