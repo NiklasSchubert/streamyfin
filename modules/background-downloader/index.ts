@@ -28,6 +28,30 @@ export interface BackgroundDownloader {
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
   ): Promise<number>;
+  /**
+   * Android only. Downloads a transcode's HLS stream segment by segment into one `.ts` file at
+   * `destinationPath`, and resumes it from the checkpoint beside that path when one exists. Queued
+   * like `enqueueDownload`. Progress is the share of `itemRuntimeTicks` downloaded; `totalBytes`
+   * stays `-1`. Connection losses are retried natively; only a terminal failure emits an error.
+   *
+   * @param masterPlaylistUrl the `master.m3u8` TranscodingUrl from PlaybackInfo
+   * @throws on iOS
+   */
+  enqueueSegmentedDownload(
+    masterPlaylistUrl: string,
+    destinationPath: string,
+    itemRuntimeTicks: number,
+    metadata?: DownloadActivityMetadata,
+    headers?: Record<string, string>,
+  ): Promise<number>;
+  /**
+   * Android only. Stops a segmented download and its server encodes and deletes its partial file
+   * and checkpoint, whether or not it is running. No-op elsewhere.
+   */
+  cancelSegmentedDownload(
+    destinationPath: string,
+    headers?: Record<string, string>,
+  ): void;
   cancelDownload(taskId: number): void;
   cancelQueuedDownload(url: string): void;
   cancelAllDownloads(): void;
@@ -85,6 +109,39 @@ const BackgroundDownloader: BackgroundDownloader = {
       url,
       destinationPath,
       metadata,
+      headers,
+    );
+  },
+
+  async enqueueSegmentedDownload(
+    masterPlaylistUrl: string,
+    destinationPath: string,
+    itemRuntimeTicks: number,
+    metadata?: DownloadActivityMetadata,
+    headers?: Record<string, string>,
+  ): Promise<number> {
+    if (
+      Platform.OS !== "android" ||
+      !BackgroundDownloaderModule.enqueueSegmentedDownload
+    ) {
+      throw new Error("Segmented downloads are Android only");
+    }
+    return await BackgroundDownloaderModule.enqueueSegmentedDownload(
+      masterPlaylistUrl,
+      destinationPath,
+      itemRuntimeTicks,
+      metadata,
+      headers,
+    );
+  },
+
+  cancelSegmentedDownload(
+    destinationPath: string,
+    headers?: Record<string, string>,
+  ): void {
+    if (Platform.OS !== "android") return;
+    BackgroundDownloaderModule.cancelSegmentedDownload?.(
+      destinationPath,
       headers,
     );
   },

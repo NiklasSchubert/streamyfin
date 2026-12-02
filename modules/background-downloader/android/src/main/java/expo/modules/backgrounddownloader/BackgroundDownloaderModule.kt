@@ -23,18 +23,25 @@ private data class QueuedDownload(
   val url: String,
   val destinationPath: String?,
   val itemId: String?,
-  val headers: Map<String, String>?
+  val headers: Map<String, String>?,
+  /** Set for a segmented HLS download: the item runtime its progress and end are measured against. */
+  val segmentedRuntimeTicks: Long? = null
 )
 
 class BackgroundDownloaderModule : Module() {
   companion object {
     private const val TAG = "BackgroundDownloader"
+    /** A segmented download's size is unknown until it ends; JS reads this as a transcode. */
+    private const val UNKNOWN_TOTAL_BYTES = -1L
   }
 
   private val context
     get() = requireNotNull(appContext.reactContext)
 
   private val downloadManager = OkHttpDownloadManager()
+
+  private val segmentedEngineLazy = lazy { SegmentedDownloadEngine(context, downloadManager.client) }
+  private val segmentedEngine by segmentedEngineLazy
 
   /// Guards all mutable download state below. The module is entered from the JS thread (function
   /// bodies) and from OkHttp dispatcher threads (download callbacks); the collections must never
@@ -85,6 +92,7 @@ class BackgroundDownloaderModule : Module() {
     OnDestroy {
       Log.d(TAG, "Module destroyed")
       downloadManager.cancelAllDownloads()
+      if (segmentedEngineLazy.isInitialized()) segmentedEngine.shutdown()
       if (serviceBound) {
         try {
           context.unbindService(serviceConnection)
@@ -140,9 +148,49 @@ class BackgroundDownloaderModule : Module() {
       }
     }
 
+    // Starts the download, or resumes it from the checkpoint next to destinationPath. Queued like
+    // enqueueDownload.
+    AsyncFunction("enqueueSegmentedDownload") { urlString: String, destinationPath: String, itemRuntimeTicks: Double, metadata: Map<String, Any?>?, headers: Map<String, String>?, promise: Promise ->
+      try {
+        Log.d(TAG, "Enqueuing segmented download: url=${redactCredentials(urlString)}")
+        val taskId = synchronized(stateLock) {
+          val wasEmpty = downloadQueue.isEmpty()
+          downloadQueue.add(
+            QueuedDownload(
+              url = urlString,
+              destinationPath = destinationPath,
+              itemId = metadata?.get("itemId") as? String,
+              headers = headers,
+              segmentedRuntimeTicks = itemRuntimeTicks.toLong()
+            )
+          )
+          if (wasEmpty && downloadTasks.isEmpty()) processNextInQueueLocked() else -1
+        }
+        promise.resolve(taskId)
+      } catch (e: Exception) {
+        promise.reject("DOWNLOAD_ERROR", "Failed to enqueue segmented download: ${e.message}", e)
+      }
+    }
+
+    // Also cleans up a segmented download that is not running in this process: its checkpoint
+    // names the server encodes to stop.
+    Function("cancelSegmentedDownload") { destinationPath: String, headers: Map<String, String>? ->
+      synchronized(stateLock) {
+        downloadQueue.removeAll { it.destinationPath == destinationPath }
+        val runningTaskId = downloadTasks.entries.firstOrNull { it.value.destinationPath == destinationPath }?.key
+        if (runningTaskId != null) {
+          downloadTasks.remove(runningTaskId)
+          processNextInQueueLocked()
+          syncServiceLocked()
+        }
+      }
+      segmentedEngine.discard(destinationPath, headers)
+    }
+
     Function("cancelDownload") { taskId: Int ->
       Log.d(TAG, "Cancelling download: taskId=$taskId")
       downloadManager.cancelDownload(taskId)
+      segmentedEngine.cancel(taskId)
 
       synchronized(stateLock) {
         downloadTasks.remove(taskId)
@@ -165,6 +213,7 @@ class BackgroundDownloaderModule : Module() {
     Function("cancelAllDownloads") {
       Log.d(TAG, "Cancelling all downloads")
       downloadManager.cancelAllDownloads()
+      segmentedEngine.cancelAll()
       synchronized(stateLock) {
         downloadTasks.clear()
         downloadQueue.clear()
@@ -210,7 +259,8 @@ class BackgroundDownloaderModule : Module() {
     urlString: String,
     destinationPath: String?,
     itemId: String?,
-    headers: Map<String, String>? = null
+    headers: Map<String, String>? = null,
+    segmentedRuntimeTicks: Long? = null
   ): Int {
     val taskId = taskIdCounter++
 
@@ -238,6 +288,11 @@ class BackgroundDownloaderModule : Module() {
     )
     itemId?.let { payload["itemId"] = it }
     sendEvent("onDownloadStarted", payload)
+
+    if (segmentedRuntimeTicks != null) {
+      startSegmentedDownload(taskId, urlString, destinationPath, segmentedRuntimeTicks, headers)
+      return taskId
+    }
 
     // Start the download with OkHttp
     downloadManager.startDownload(
@@ -277,7 +332,7 @@ class BackgroundDownloaderModule : Module() {
     Log.d(TAG, "Processing next in queue: ${redactCredentials(next.url)}")
 
     return try {
-      startDownloadLocked(next.url, next.destinationPath, next.itemId, next.headers)
+      startDownloadLocked(next.url, next.destinationPath, next.itemId, next.headers, next.segmentedRuntimeTicks)
     } catch (e: Exception) {
       Log.e(TAG, "Error processing queue item: ${e.message}", e)
       // Try to process next item
@@ -285,10 +340,27 @@ class BackgroundDownloaderModule : Module() {
     }
   }
 
+  private fun startSegmentedDownload(
+    taskId: Int,
+    masterUrl: String,
+    destinationPath: String,
+    itemRuntimeTicks: Long,
+    headers: Map<String, String>?
+  ) {
+    segmentedEngine.start(taskId, masterUrl, destinationPath, itemRuntimeTicks, headers, object : SegmentedDownloadListener {
+      override fun onProgress(bytesCommitted: Long, progress: Double) =
+        handleProgress(taskId, bytesCommitted, UNKNOWN_TOTAL_BYTES, progress)
+
+      override fun onComplete(filePath: String) = handleDownloadComplete(taskId, filePath)
+
+      override fun onError(error: String) = handleError(taskId, error)
+    })
+  }
+
   // Called from OkHttp dispatcher threads.
 
-  private fun handleProgress(taskId: Int, bytesWritten: Long, totalBytes: Long) {
-    val progress = if (totalBytes > 0) {
+  private fun handleProgress(taskId: Int, bytesWritten: Long, totalBytes: Long, knownProgress: Double? = null) {
+    val progress = knownProgress ?: if (totalBytes > 0) {
       bytesWritten.toDouble() / totalBytes.toDouble()
     } else {
       0.0

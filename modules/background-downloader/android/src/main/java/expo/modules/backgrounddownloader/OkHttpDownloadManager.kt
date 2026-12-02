@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 class OkHttpDownloadManager {
   private val TAG = "OkHttpDownloadManager"
 
-  private val client = OkHttpClient.Builder()
+  internal val client = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS)
     .readTimeout(60, TimeUnit.SECONDS)
     .callTimeout(0, TimeUnit.SECONDS) // No timeout for long transcodes
