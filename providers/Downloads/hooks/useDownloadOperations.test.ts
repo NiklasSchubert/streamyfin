@@ -506,6 +506,44 @@ describe("startBackgroundDownload", () => {
     );
   });
 
+  it("writes an HLS transcode to a .ts file and keeps what the segmented engine needs on its record", async () => {
+    const hlsTranscode: MediaSourceInfo = {
+      ...mediaSource,
+      TranscodingUrl: "/videos/item-1/master.m3u8?PlaySessionId=session-1",
+      TranscodingSubProtocol: "hls",
+    };
+    const timedItem: BaseItemDto = { ...item, RunTimeTicks: 17_452_160_000 };
+    const { operations, getProcesses } = await renderOperations();
+
+    await act(() =>
+      operations.startBackgroundDownload(
+        url,
+        timedItem,
+        hlsTranscode,
+        maxBitrate,
+      ),
+    );
+
+    expect(mockDownloader.enqueueDownload.mock.calls[0][1]).toBe(
+      "/documents/show_s01e01.ts",
+    );
+    expect(getPendingDownload("item-1")).toMatchObject({
+      videoFileName: "show_s01e01.ts",
+      segmented: true,
+      itemRuntimeTicks: 17_452_160_000,
+    });
+    expect(getProcesses()[0].segmented).toBe(true);
+  });
+
+  it("keeps an original-file download unsegmented and named .mp4", async () => {
+    await start();
+
+    expect(mockDownloader.enqueueDownload.mock.calls[0][1]).toBe(
+      "/documents/show_s01e01.mp4",
+    );
+    expect(getPendingDownload("item-1")?.segmented).toBe(false);
+  });
+
   // A download that fails right away put its failure under the toast that said it started, and
   // the two overlapped: the failure takes that toast's place, by its id.
   // Native can report a failure before enqueueDownload's answer comes back: the error handler

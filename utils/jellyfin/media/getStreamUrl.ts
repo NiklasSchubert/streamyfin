@@ -12,6 +12,7 @@ import { markExpectedError } from "../../errors";
 import { generateDownloadProfile } from "../../profiles/download";
 import type { AudioTranscodeModeType } from "../../profiles/native";
 import { isPlayableItem } from "./isPlayableItem";
+import { isSegmentedTranscode } from "./isSegmentedTranscode";
 
 interface StreamResult {
   url: string;
@@ -112,16 +113,22 @@ const getPlaybackUrl = (
   return directPlayUrl;
 };
 
+interface DownloadUrlResult extends StreamResult {
+  /** The URL is an HLS playlist whose segments are fetched one by one. */
+  segmented: boolean;
+}
+
 const getDownloadUrl = (
   api: Api,
   mediaSource: MediaSourceInfo,
   sessionId: string | null | undefined,
-): StreamResult => {
+): DownloadUrlResult => {
   if (!mediaSource.TranscodingUrl) {
     return {
       url: getLibraryApi(api).getDownloadUrl({ itemId: mediaSource.Id! }),
       sessionId: sessionId || null,
       mediaSource,
+      segmented: false,
     };
   }
 
@@ -130,6 +137,7 @@ const getDownloadUrl = (
     url: `${api.basePath}${mediaSource.TranscodingUrl}`,
     sessionId: sessionId || null,
     mediaSource,
+    segmented: isSegmentedTranscode(mediaSource),
   };
 };
 
@@ -324,6 +332,7 @@ export const getDownloadStreamUrl = async ({
   url: string | null;
   sessionId: string | null;
   mediaSource: MediaSourceInfo | undefined;
+  segmented?: boolean;
 } | null> => {
   if (!api || !userId || !item?.Id) {
     console.warn("Missing required parameters for getStreamUrl");

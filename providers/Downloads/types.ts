@@ -138,6 +138,8 @@ export type JobStatus = {
   startTime?: Date;
   /** Whether the download is being transcoded (optional) */
   isTranscoding?: boolean;
+  /** Whether the video is fetched segment by segment from an HLS transcode and saved as `.ts` */
+  segmented?: boolean;
   /** Pre-downloaded trickplay data (optional) - downloaded before video starts */
   trickPlayData?: TrickPlayData;
   /** Pre-downloaded intro segments (optional) - downloaded before video starts */
