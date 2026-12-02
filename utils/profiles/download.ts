@@ -4,8 +4,17 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 import type { DeviceProfile } from "@jellyfin/sdk/lib/generated-client/models";
+import { Platform } from "react-native";
 import { type AudioTranscodeModeType, generateDeviceProfile } from "./native";
 import { getSubtitleProfiles } from "./subtitles";
+
+// Android fetches a transcode segment by segment, so an interrupted download
+// can resume where its data ends instead of starting over.
+const getVideoTransport = () => {
+  const isSegmented = Platform.OS === "android";
+  if (isSegmented) return { Protocol: "hls" as const, Container: "ts" };
+  return { Protocol: "http" as const, Container: "mp4" };
+};
 
 /**
  * Generates a device profile optimized for downloads.
@@ -31,8 +40,7 @@ export const generateDownloadProfile = (
       if (profile.Type === "Video") {
         return {
           ...profile,
-          Protocol: "http" as const,
-          Container: "mp4",
+          ...getVideoTransport(),
           AudioCodec: "aac,mp3,ac3,eac3",
           CopyTimestamps: false,
         };

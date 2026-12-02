@@ -360,4 +360,57 @@ describe("getDownloadStreamUrl", () => {
       );
     });
   });
+
+  describe("whether the download is fetched segment by segment", () => {
+    const segmentedFor = async (mediaSource: Record<string, unknown>) => {
+      const api = makeApi();
+      api.mock
+        .onPost("https://jellyfin.example.com/Items/item-1/PlaybackInfo")
+        .reply(200, {
+          PlaySessionId: "session-1",
+          MediaSources: [mediaSource],
+        });
+      const result = await getDownloadStreamUrl({
+        api,
+        item: { Id: "item-1", Type: "Movie" },
+        userId: "user-1",
+        mediaSourceId: "media-1",
+      });
+      return { url: result?.url, segmented: result?.segmented };
+    };
+
+    test("is segmented when the server answers with an HLS transcode, whose playlist URL is kept verbatim", async () => {
+      expect(
+        await segmentedFor({
+          Id: "media-1",
+          TranscodingUrl:
+            "/videos/media-1/master.m3u8?DeviceId=device-1&PlaySessionId=session-1",
+          TranscodingSubProtocol: "hls",
+        }),
+      ).toEqual({
+        url: "https://jellyfin.example.com/videos/media-1/master.m3u8?DeviceId=device-1&PlaySessionId=session-1",
+        segmented: true,
+      });
+    });
+
+    test("is not segmented for a progressive transcode", async () => {
+      const { segmented } = await segmentedFor({
+        Id: "media-1",
+        TranscodingUrl: "/videos/media-1/stream.mp4?DeviceId=device-1",
+        TranscodingSubProtocol: "http",
+      });
+
+      expect(segmented).toBe(false);
+    });
+
+    test("is not segmented for the original file, even with an HLS sub protocol left on the source", async () => {
+      const { url, segmented } = await segmentedFor({
+        Id: "media-1",
+        TranscodingSubProtocol: "hls",
+      });
+
+      expect(new URL(url!).pathname).toBe("/Items/media-1/Download");
+      expect(segmented).toBe(false);
+    });
+  });
 });

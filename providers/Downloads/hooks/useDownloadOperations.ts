@@ -33,8 +33,12 @@ import {
   savePendingDownload,
   updatePendingDownload,
 } from "../pendingDownloads";
+import {
+  buildVideoFileName,
+  getSegmentedDownloadInfo,
+} from "../segmentedDownload";
 import type { JobStatus } from "../types";
-import { generateFilename, getDownloadToastId, uriToFilePath } from "../utils";
+import { getDownloadToastId, uriToFilePath } from "../utils";
 import { clearSpeedData } from "./useDownloadSpeedCalculator";
 
 /**
@@ -136,6 +140,11 @@ export function useDownloadOperations({
           );
         }
 
+        const { segmented, itemRuntimeTicks } = getSegmentedDownloadInfo(
+          item,
+          mediaSource,
+        );
+
         // Create job status with pre-downloaded assets
         const jobStatus: JobStatus = {
           id: processId,
@@ -157,6 +166,7 @@ export function useDownloadOperations({
           previewSegments: additionalAssets.previewSegments,
           audioStreamIndex,
           subtitleStreamIndex,
+          segmented,
         };
 
         // Cancelled before its card was up, so the cancel ran before the assets above were all
@@ -179,8 +189,7 @@ export function useDownloadOperations({
         setProcesses((prev) => [...prev, jobStatus]);
 
         // Generate destination path
-        const filename = generateFilename(item);
-        const videoFileName = `${filename}.mp4`;
+        const videoFileName = buildVideoFileName(item, segmented);
         const videoFile = new File(Paths.document, videoFileName);
         const destinationPath = uriToFilePath(videoFile.uri);
 
@@ -243,6 +252,8 @@ export function useDownloadOperations({
           audioStreamIndex,
           subtitleStreamIndex,
           activityMetadata,
+          segmented,
+          itemRuntimeTicks,
         });
 
         // Start the download using enqueueDownload for sequential processing
@@ -475,7 +486,7 @@ export function useDownloadOperations({
       try {
         const file = new File(
           Paths.document,
-          `${generateFilename(process.item)}.mp4`,
+          buildVideoFileName(process.item, process.segmented),
         );
         if (file.exists) {
           totalSize += file.size ?? 0;

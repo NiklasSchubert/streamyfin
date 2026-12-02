@@ -50,6 +50,10 @@ export interface PendingDownload {
   subtitleStreamIndex?: number;
   /** Metadata originally handed to native; reused when re-enqueueing after a relaunch. */
   activityMetadata?: DownloadActivityMetadata;
+  /** `inputUrl` is an HLS playlist; the video is fetched segment by segment. Absent on older records. */
+  segmented?: boolean;
+  /** Item runtime in Jellyfin ticks (100 ns), for a segmented download's progress and restarts. */
+  itemRuntimeTicks?: number;
 }
 
 const PENDING_DOWNLOADS_KEY = "downloads.pending.v1.json";

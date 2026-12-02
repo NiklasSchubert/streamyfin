@@ -121,8 +121,9 @@ for (const scenario of [
         (p) => p.Type === "Video",
       );
       expect(downloaded?.VideoCodec).toBe(codecs);
-      expect(downloaded?.Container).toBe("mp4");
-      expect(downloaded?.Protocol).toBe("http");
+      const isSegmentedDownload = scenario.os === "android";
+      expect(downloaded?.Container).toBe(isSegmentedDownload ? "ts" : "mp4");
+      expect(downloaded?.Protocol).toBe(isSegmentedDownload ? "hls" : "http");
     });
     if (scenario.probe !== undefined) expect(probe).toHaveBeenCalled();
   });
