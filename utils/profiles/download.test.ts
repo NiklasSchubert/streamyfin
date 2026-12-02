@@ -65,27 +65,19 @@ describe("generateDownloadProfile", () => {
   });
 
   // The segments are what lets an interrupted Android download resume where its data ends.
-  test("on Android the video transcoding profile requests HLS with TS segments, codecs unchanged", () => {
-    const { profile, streaming } = requireOnPlatform({ OS: "android" }, () => {
+  test("on Android the video transcoding profile requests HLS with TS segments and no AV1", () => {
+    const profile = requireOnPlatform({ OS: "android" }, () => {
       const { generateDownloadProfile: generateOnAndroid } =
         require("./download") as typeof import("./download");
-      const { generateDeviceProfile } =
-        require("./native") as typeof import("./native");
-      return {
-        profile: generateOnAndroid("auto"),
-        streaming: generateDeviceProfile({ audioMode: "auto" }),
-      };
+      return generateOnAndroid("auto");
     });
 
     const video = profile.TranscodingProfiles?.find((p) => p.Type === "Video");
-    const streamingVideo = streaming.TranscodingProfiles.find(
-      (p) => p.Type === "Video",
-    );
 
     expect(video).toMatchObject({
       Protocol: "hls",
       Container: "ts",
-      VideoCodec: streamingVideo?.VideoCodec,
+      VideoCodec: "h264,hevc",
       AudioCodec: "aac,mp3,ac3,eac3",
       CopyTimestamps: false,
     });

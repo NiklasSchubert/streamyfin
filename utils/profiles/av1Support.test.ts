@@ -120,8 +120,10 @@ for (const scenario of [
       const downloaded = download.TranscodingProfiles?.find(
         (p) => p.Type === "Video",
       );
-      expect(downloaded?.VideoCodec).toBe(codecs);
       const isSegmentedDownload = scenario.os === "android";
+      expect(downloaded?.VideoCodec).toBe(
+        isSegmentedDownload ? "h264,hevc" : codecs,
+      );
       expect(downloaded?.Container).toBe(isSegmentedDownload ? "ts" : "mp4");
       expect(downloaded?.Protocol).toBe(isSegmentedDownload ? "hls" : "http");
     });

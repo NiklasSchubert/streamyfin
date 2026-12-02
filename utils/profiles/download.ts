@@ -10,10 +10,19 @@ import { getSubtitleProfiles } from "./subtitles";
 
 // Android fetches a transcode segment by segment, so an interrupted download
 // can resume where its data ends instead of starting over.
-const getVideoTransport = () => {
+// MPEG-TS cannot carry AV1, so a segmented download must not be offered it.
+const getVideoTransport = (videoCodec: string | null | undefined) => {
   const isSegmented = Platform.OS === "android";
-  if (isSegmented) return { Protocol: "hls" as const, Container: "ts" };
-  return { Protocol: "http" as const, Container: "mp4" };
+  if (!isSegmented) return { Protocol: "http" as const, Container: "mp4" };
+  const codecsWithoutAv1 = videoCodec
+    ?.split(",")
+    .filter((codec) => codec !== "av1")
+    .join(",");
+  return {
+    Protocol: "hls" as const,
+    Container: "ts",
+    VideoCodec: codecsWithoutAv1,
+  };
 };
 
 /**
@@ -40,7 +49,7 @@ export const generateDownloadProfile = (
       if (profile.Type === "Video") {
         return {
           ...profile,
-          ...getVideoTransport(),
+          ...getVideoTransport(profile.VideoCodec),
           AudioCodec: "aac,mp3,ac3,eac3",
           CopyTimestamps: false,
         };
