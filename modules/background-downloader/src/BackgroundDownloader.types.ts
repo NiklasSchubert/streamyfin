@@ -80,6 +80,19 @@ export interface BackgroundDownloaderModuleType {
   cancelQueuedDownload(url: string): void;
   cancelAllDownloads(): void;
   getActiveDownloads(): Promise<ActiveDownload[]>;
+  /** Android only — absent from the iOS module. */
+  enqueueSegmentedDownload?(
+    masterPlaylistUrl: string,
+    destinationPath: string,
+    itemRuntimeTicks: number,
+    metadata?: DownloadActivityMetadata,
+    headers?: Record<string, string>,
+  ): Promise<number>;
+  /** Android only — absent from the iOS module. */
+  cancelSegmentedDownload?(
+    destinationPath: string,
+    headers?: Record<string, string>,
+  ): void;
   /** iOS only — absent from the Android module. */
   setLiveActivityEnabled?(enabled: boolean): void;
   /** iOS only — absent from the Android module. */
