@@ -346,8 +346,8 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         is ResumeOutcome.Fail -> throw Failure(outcome.message)
         is ResumeOutcome.Continue -> outcome.checkpoint
       }
-      files.truncatePart(next.bytesCommitted)
-      save(next)
+      files.rollBackTo(next)
+      checkpoint = next
       sleepUnlessStopped(delayMs)
       awaitNetwork()
       return save(stopEncodes(next, headers))
@@ -425,7 +425,17 @@ internal class SegmentedFiles(val destinationPath: String) {
     }
   }
 
-  fun truncatePart(length: Long) {
+  /**
+   * Checkpoint first: a kill before the truncate leaves a longer .part, which the next resume
+   * truncates; the reverse order leaves a checkpoint the .part cannot satisfy, and the download
+   * starts over.
+   */
+  fun rollBackTo(cp: SegmentedCheckpoint) {
+    saveCheckpoint(cp)
+    truncatePart(cp.bytesCommitted)
+  }
+
+  private fun truncatePart(length: Long) {
     if (!part.exists()) return
     RandomAccessFile(part, "rw").use { file ->
       if (file.length() > length) file.setLength(length)
