@@ -8,6 +8,7 @@ import { useHaptic } from "@/hooks/useHaptic";
 
 interface Props extends ViewProps {
   onPress?: () => void;
+  onLongPress?: () => void;
   background?: boolean;
   size?: "default" | "large";
   hapticFeedback?: boolean;
@@ -30,6 +31,7 @@ const LARGE_HIT_SLOP = 10;
 export const RoundButton: React.FC<PropsWithChildren<Props>> = ({
   background = true,
   onPress,
+  onLongPress,
   children,
   size = "default",
   hapticFeedback = true,
@@ -48,6 +50,15 @@ export const RoundButton: React.FC<PropsWithChildren<Props>> = ({
     onPress?.();
   };
 
+  const handleLongPress =
+    onLongPress &&
+    (() => {
+      if (hapticFeedback) {
+        lightHapticFeedback();
+      }
+      onLongPress();
+    });
+
   // The RNGH Pressable (required for macOS Catalyst headers) handles its press
   // natively, outside RN's responder system — so a parent RN touchable (e.g.
   // TouchableItemRouter around an episode card) would also fire. Claiming the
@@ -60,6 +71,7 @@ export const RoundButton: React.FC<PropsWithChildren<Props>> = ({
     return (
       <Pressable
         onPress={handlePress}
+        onLongPress={handleLongPress}
         onStartShouldSetResponder={claimResponder}
         hitSlop={isLarge ? LARGE_HIT_SLOP : undefined}
         className={`rounded-full ${buttonSize} flex items-center justify-center`}
@@ -73,6 +85,7 @@ export const RoundButton: React.FC<PropsWithChildren<Props>> = ({
   return (
     <Pressable
       onPress={handlePress}
+      onLongPress={handleLongPress}
       onStartShouldSetResponder={claimResponder}
       hitSlop={isLarge ? LARGE_HIT_SLOP : undefined}
       {...(viewProps as any)}

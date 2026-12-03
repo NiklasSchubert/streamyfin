@@ -785,6 +785,35 @@ describe("loading the settings", () => {
     });
     expect(storage.get(PLUGIN_APPLIED_DEFAULTS_KEY)).toEqual({});
   });
+
+  // Stored by every install, read by nothing: the download defaults replaced it.
+  test("drops the old download quality", async () => {
+    storage.set(
+      SETTINGS_KEY,
+      JSON.stringify({
+        downloadQuality: { label: "Original quality", value: "original" },
+        hideWatchlistsTab: true,
+      }),
+    );
+
+    await renderHook(() => useSettings());
+
+    expect(JSON.parse(storage.getString(SETTINGS_KEY) ?? "{}")).toEqual({
+      hideWatchlistsTab: true,
+    });
+  });
+});
+
+describe("the download defaults", () => {
+  test("download what a tap downloaded before they existed, at Max", () => {
+    expect(defaultValues).toMatchObject({
+      downloadBitrate: { key: "Max", value: undefined },
+      downloadVideoCodec: "auto",
+      downloadResolution: "original",
+      downloadAudioCodec: "auto",
+      downloadAudioMode: "playback",
+    });
+  });
 });
 
 describe("the stop playback confirmation", () => {

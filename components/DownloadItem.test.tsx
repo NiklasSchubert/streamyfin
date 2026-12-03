@@ -1,6 +1,8 @@
+import { BottomSheetModal } from "@gorhom/bottom-sheet";
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { getDefaultStore } from "jotai";
+import { Platform } from "react-native";
 import { toast } from "sonner-native";
 import { preparingDownloadsAtom } from "@/providers/Downloads/hooks/usePreparingDownloads";
 import { clearMmkv } from "@/test-utils/mmkv";
@@ -57,6 +59,7 @@ jest.mock("i18next", () => {
   return { __esModule: true, t, default: { t } };
 });
 jest.mock("@/utils/atoms/settings", () => ({
+  ...jest.requireActual("@/utils/atoms/settings"),
   useSettings: () => ({ settings: mockSettings }),
 }));
 jest.mock("@/utils/jellyfin/media/getStreamUrl", () => ({
@@ -850,8 +853,9 @@ describe("the quality of a download", () => {
     });
   });
 
-  // A file has no connection to adapt to: Auto downloads as Max does.
-  test("is Max, with no cap, when the default quality is Auto", async () => {
+  // A file has no connection to adapt to, so the playback quality, Auto
+  // included, is not what a download is made at.
+  test("is Max, with no cap, whatever the playback quality", async () => {
     mockSettings = { defaultBitrate: { key: "Auto", value: undefined } };
     await render(<DownloadSingleItem item={MOVIE} />);
 
@@ -883,8 +887,8 @@ describe("the quality of a download", () => {
     expect(qualities).not.toContain("item_card.quality_auto");
   });
 
-  test("keeps a fixed default quality", async () => {
-    mockSettings = { defaultBitrate: { key: "4 Mb/s", value: 4_000_000 } };
+  test("keeps the download quality of the defaults", async () => {
+    mockSettings = { downloadBitrate: { key: "4 Mb/s", value: 4_000_000 } };
     await render(<DownloadSingleItem item={MOVIE} />);
 
     await confirmDownload();
@@ -1120,5 +1124,267 @@ describe("DownloadItems, sending a whole season", () => {
       2,
       12,
     );
+  });
+});
+
+describe("the download button", () => {
+  const AUTO_FORMAT = {
+    videoCodec: "auto",
+    resolution: "original",
+    audioCodec: "auto",
+  };
+
+  const downloadButton = () =>
+    screen.getByHintText("item_card.download.options_accessibility_hint");
+
+  const tapDownload = async () => {
+    await fireEvent.press(downloadButton());
+    await act(async () => {
+      await jest.runOnlyPendingTimersAsync();
+    });
+  };
+
+  let present: jest.SpyInstance;
+
+  beforeEach(() => {
+    clearMmkv();
+    present = jest.spyOn(BottomSheetModal.prototype, "present");
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: MEDIA_SOURCE,
+    });
+  });
+
+  afterEach(() => {
+    present.mockRestore();
+  });
+
+  test("downloads right away with the defaults when tapped, without the sheet", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await tapDownload();
+
+    expect(present).not.toHaveBeenCalled();
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-1",
+        maxStreamingBitrate: undefined,
+        audioMode: "auto",
+        format: AUTO_FORMAT,
+      }),
+    );
+    expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(1);
+  });
+
+  test("shows the download as being prepared as soon as it is tapped", async () => {
+    jest.mocked(getDownloadStreamUrl).mockReturnValue(new Promise(() => {}));
+    await render(
+      <>
+        <DownloadSingleItem item={MOVIE} />
+        <ActiveDownloads />
+      </>,
+    );
+
+    await fireEvent.press(downloadButton());
+
+    expect(screen.getByText("home.downloads.preparing")).toBeTruthy();
+  });
+
+  test("downloads what the download defaults say", async () => {
+    mockSettings = {
+      audioTranscodeMode: "5.1" as never,
+      downloadBitrate: { key: "2 Mb/s", value: 2_000_000 },
+      downloadVideoCodec: "hevc",
+      downloadResolution: "720p",
+      downloadAudioCodec: "aac",
+      downloadAudioMode: "stereo" as never,
+    };
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await tapDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxStreamingBitrate: 2_000_000,
+        audioMode: "stereo",
+        format: { videoCodec: "hevc", resolution: "720p", audioCodec: "aac" },
+      }),
+    );
+  });
+
+  test("asks for the playback audio channels when the defaults follow playback", async () => {
+    mockSettings = { audioTranscodeMode: "5.1" as never };
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await tapDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ audioMode: "5.1" }),
+    );
+  });
+
+  test("downloads each episode of a season with its own default tracks", async () => {
+    await renderSeasonDownload([episode(1), episode(2)]);
+
+    await tapDownload();
+
+    expect(present).not.toHaveBeenCalled();
+    expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(2);
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-2",
+        audioStreamIndex: 2,
+        subtitleStreamIndex: 12,
+      }),
+    );
+  });
+
+  test("tells the user when a tapped item has no media source", async () => {
+    await render(<DownloadSingleItem item={FOLDER} />);
+
+    await tapDownload();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "home.downloads.toasts.no_media_source_to_download",
+    );
+    expect(getDownloadStreamUrl).not.toHaveBeenCalled();
+  });
+
+  test("opens the sheet when long-pressed, downloading nothing yet", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await fireEvent(downloadButton(), "longPress");
+
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(getDownloadStreamUrl).not.toHaveBeenCalled();
+  });
+
+  test("opens the sheet from the screen reader's action", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await fireEvent(downloadButton(), "accessibilityAction", {
+      nativeEvent: { actionName: "longpress" },
+    });
+
+    expect(present).toHaveBeenCalledTimes(1);
+  });
+
+  test("applies what the sheet picked to that download only", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await fireEvent(downloadButton(), "longPress");
+    await fireEvent.press(screen.getByText("HEVC"));
+    await fireEvent.press(screen.getByText("720p"));
+    await fireEvent.press(screen.getByText("AAC"));
+    await fireEvent.press(
+      screen.getByText("home.settings.audio.transcode_mode.stereo"),
+    );
+    await confirmDownload();
+    await tapDownload();
+
+    expect(jest.mocked(getDownloadStreamUrl).mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          audioMode: "stereo",
+          format: { videoCodec: "hevc", resolution: "720p", audioCodec: "aac" },
+        }),
+      ],
+      [expect.objectContaining({ audioMode: "auto", format: AUTO_FORMAT })],
+    ]);
+  });
+
+  test("opens the sheet on the defaults again after a pick that was not downloaded", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await fireEvent(downloadButton(), "longPress");
+    await fireEvent.press(screen.getByText("720p"));
+    await fireEvent(downloadButton(), "longPress");
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ format: AUTO_FORMAT }),
+    );
+  });
+
+  test("hints at the long press once, after the first tapped download", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await tapDownload();
+    await tapDownload();
+
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledWith(
+      "item_card.download.long_press_hint",
+    );
+  });
+
+  test("does not hint again in a later session", async () => {
+    const firstSession = await render(<DownloadSingleItem item={MOVIE} />);
+    await tapDownload();
+    await firstSession.unmount();
+    jest.mocked(toast.info).mockClear();
+
+    await render(<DownloadSingleItem item={MOVIE} />);
+    await tapDownload();
+
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  describe("the note about a copied video", () => {
+    const COPYABLE: BaseItemDto = {
+      ...MOVIE,
+      MediaSources: [
+        {
+          Id: "source-1",
+          Bitrate: 6_000_000,
+          DefaultAudioStreamIndex: 1,
+          MediaStreams: [
+            {
+              Type: "Video",
+              Index: 0,
+              Codec: "h264",
+              Width: 1920,
+              Height: 1080,
+            },
+            { Type: "Audio", Index: 1, Codec: "eac3", Channels: 6 },
+          ],
+        },
+      ],
+    };
+    const note = "item_card.download.copy_hint";
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("shows on Android when only the audio is converted", async () => {
+      jest.replaceProperty(Platform, "OS", "android");
+      await render(<DownloadSingleItem item={COPYABLE} />);
+
+      expect(screen.queryByText(note)).toBeNull();
+      await fireEvent.press(screen.getByText("AAC"));
+
+      expect(screen.getByText(note)).toBeTruthy();
+    });
+
+    test("goes once the video is to be encoded again", async () => {
+      jest.replaceProperty(Platform, "OS", "android");
+      await render(<DownloadSingleItem item={COPYABLE} />);
+
+      await fireEvent.press(screen.getByText("AAC"));
+      await fireEvent.press(screen.getByText("720p"));
+
+      expect(screen.queryByText(note)).toBeNull();
+    });
+
+    // iOS downloads one progressive file, which has no resumes to lose audio at.
+    test("does not show on iOS", async () => {
+      await render(<DownloadSingleItem item={COPYABLE} />);
+
+      await fireEvent.press(screen.getByText("AAC"));
+
+      expect(screen.queryByText(note)).toBeNull();
+    });
   });
 });

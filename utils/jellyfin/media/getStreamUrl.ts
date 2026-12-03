@@ -10,6 +10,7 @@ import { getLibraryApi, getMediaInfoApi } from "@jellyfin/sdk/lib/utils/api";
 import { redactCredentials } from "@/utils/redactCredentials";
 import { markExpectedError } from "../../errors";
 import { generateDownloadProfile } from "../../profiles/download";
+import type { DownloadFormat } from "../../profiles/downloadOptions";
 import type { AudioTranscodeModeType } from "../../profiles/native";
 import { isPlayableItem } from "./isPlayableItem";
 import { isSegmentedTranscode } from "./isSegmentedTranscode";
@@ -319,6 +320,7 @@ export const getDownloadStreamUrl = async ({
   subtitleStreamIndex = undefined,
   mediaSourceId,
   audioMode = "auto",
+  format,
 }: {
   api: Api | null | undefined;
   item: BaseItemDto | null | undefined;
@@ -328,6 +330,7 @@ export const getDownloadStreamUrl = async ({
   subtitleStreamIndex?: number;
   mediaSourceId?: string | null;
   audioMode?: AudioTranscodeModeType;
+  format?: DownloadFormat;
 }): Promise<{
   url: string | null;
   sessionId: string | null;
@@ -341,7 +344,7 @@ export const getDownloadStreamUrl = async ({
 
   const playbackInfoDto: PlaybackInfoRequest = {
     UserId: userId,
-    DeviceProfile: generateDownloadProfile(audioMode),
+    DeviceProfile: generateDownloadProfile(audioMode, format),
     SubtitleStreamIndex: subtitleStreamIndex,
     StartTimeTicks: 0,
     isPlayback: true,

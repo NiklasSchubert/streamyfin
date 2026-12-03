@@ -48,3 +48,44 @@ export const DOWNLOAD_ETA_EMA_ALPHA = 0.2;
 // When raw ETA diverges from the smoothed EMA by more than this factor, snap to the current ETA
 // so the card never shows an ETA that contradicts its displayed speed.
 export const DOWNLOAD_ETA_EMA_RESET_RATIO = 2;
+
+// What a download can be asked to be encoded as. "auto" leaves the choice to the device profile.
+export const DOWNLOAD_VIDEO_CODECS = ["auto", "h264", "hevc"] as const;
+export type DownloadVideoCodec = (typeof DOWNLOAD_VIDEO_CODECS)[number];
+export const DOWNLOAD_AUDIO_CODECS = [
+  "auto",
+  "aac",
+  "ac3",
+  "eac3",
+  "mp3",
+] as const;
+export type DownloadAudioCodec = (typeof DOWNLOAD_AUDIO_CODECS)[number];
+export const DOWNLOAD_RESOLUTIONS = [
+  "original",
+  "1080p",
+  "720p",
+  "480p",
+  "360p",
+] as const;
+export type DownloadResolution = (typeof DOWNLOAD_RESOLUTIONS)[number];
+
+// Boxes, not heights: the server scales into both bounds, so a 4:3 or 2.39:1 source keeps its
+// shape, and a source already inside the box is left at its own size.
+export const DOWNLOAD_RESOLUTION_BOXES: Record<
+  Exclude<DownloadResolution, "original">,
+  { width: number; height: number }
+> = {
+  "1080p": { width: 1920, height: 1080 },
+  "720p": { width: 1280, height: 720 },
+  "480p": { width: 854, height: 480 },
+  "360p": { width: 640, height: 360 },
+};
+
+// The video codecs the server copies into a segmented download instead of encoding them again.
+export const DOWNLOAD_COPYABLE_VIDEO_CODECS: readonly string[] = [
+  "h264",
+  "hevc",
+];
+
+// Storage key of whether the hint about the download button's long press was shown.
+export const DOWNLOAD_OPTIONS_HINT_SHOWN_KEY = "downloadOptionsHintShown";

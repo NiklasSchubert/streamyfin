@@ -134,6 +134,11 @@ function SettingsMobile() {
               title={t("home.settings.music.title")}
             />
             <ListItem
+              onPress={() => router.push("/settings/downloads/page")}
+              showArrow
+              title={t("home.settings.downloads.title")}
+            />
+            <ListItem
               onPress={() => router.push("/settings/appearance/page")}
               showArrow
               title={t("home.settings.appearance.title")}

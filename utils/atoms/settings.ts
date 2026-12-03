@@ -18,6 +18,11 @@ import {
   DETECTED_BITRATE_RATIO,
   IN_NETWORK_MIN_BITRATE,
 } from "@/constants/Bitrate";
+import type {
+  DownloadAudioCodec,
+  DownloadResolution,
+  DownloadVideoCodec,
+} from "@/constants/Downloads";
 import {
   DEFAULT_MUSIC_NORMALIZATION_MODE,
   type MusicNormalizationMode,
@@ -30,7 +35,7 @@ import {
 } from "@/constants/StillWatching";
 import * as ScreenOrientation from "@/packages/expo-screen-orientation";
 import { apiAtom } from "@/utils/atoms/api";
-import { AUTO_BITRATE, PLAYBACK_BITRATES } from "@/utils/bitrate";
+import { AUTO_BITRATE, MAX_BITRATE, PLAYBACK_BITRATES } from "@/utils/bitrate";
 import { isExpectedError } from "@/utils/errors";
 import { logAndCaptureError, writeInfoLog } from "@/utils/log";
 import {
@@ -58,13 +63,6 @@ import {
 const _STREAMYFIN_PLUGIN_ID = "1e9e5d386e6746158719e98a5c34f004";
 const STREAMYFIN_PLUGIN_SETTINGS = PLUGIN_SETTINGS_KEY;
 
-export type DownloadQuality = "original" | "high" | "low";
-
-export type DownloadOption = {
-  label: string;
-  value: DownloadQuality;
-};
-
 export const ScreenOrientationEnum: Record<
   (typeof ScreenOrientation.OrientationLock)[keyof typeof ScreenOrientation.OrientationLock],
   string
@@ -90,21 +88,6 @@ export const ScreenOrientationEnum: Record<
   [ScreenOrientation.OrientationLock.UNKNOWN]:
     "home.settings.other.orientations.UNKNOWN",
 };
-
-export const DownloadOptions: DownloadOption[] = [
-  {
-    label: "Original quality",
-    value: "original",
-  },
-  {
-    label: "High quality",
-    value: "high",
-  },
-  {
-    label: "Small file size",
-    value: "low",
-  },
-];
 
 export type LibraryOptions = {
   display: "row" | "list";
@@ -395,6 +378,8 @@ export enum AudioTranscodeMode {
   AllowAll = "passthrough", // Direct play all audio formats
 }
 
+export type DownloadAudioMode = AudioTranscodeMode | "playback";
+
 // Inactivity timeout for TV - auto logout after period of no activity
 export enum InactivityTimeout {
   Disabled = 0,
@@ -429,7 +414,13 @@ export type Settings = {
   streamyStatsMovieRecommendations?: boolean;
   streamyStatsSeriesRecommendations?: boolean;
   streamyStatsPromotedWatchlists?: boolean;
-  downloadQuality?: DownloadOption;
+  /** The quality a tap on a download button downloads at. */
+  downloadBitrate: Bitrate;
+  downloadVideoCodec: DownloadVideoCodec;
+  downloadResolution: DownloadResolution;
+  downloadAudioCodec: DownloadAudioCodec;
+  /** "playback" follows `audioTranscodeMode`. */
+  downloadAudioMode: DownloadAudioMode;
   /** iOS only: show a Lock Screen / Dynamic Island Live Activity while a download runs. */
   showDownloadLiveActivity: boolean;
   defaultBitrate?: Bitrate;
@@ -646,7 +637,11 @@ export const defaultValues: Settings = {
   streamyStatsMovieRecommendations: false,
   streamyStatsSeriesRecommendations: false,
   streamyStatsPromotedWatchlists: false,
-  downloadQuality: DownloadOptions[0],
+  downloadBitrate: MAX_BITRATE,
+  downloadVideoCodec: "auto",
+  downloadResolution: "original",
+  downloadAudioCodec: "auto",
+  downloadAudioMode: "playback",
   showDownloadLiveActivity: true,
   defaultBitrate: AUTO_BITRATE,
   autoBitrateRatio: DETECTED_BITRATE_RATIO,
@@ -898,6 +893,11 @@ const loadSettings = (): Partial<Settings> => {
   // The episode cap became jellyfin-web 12's "Still watching?" presets, and
   // the count it was checked against now lives with the in-memory session.
   if (migrateStillWatchingSetting(stored as Record<string, unknown>)) {
+    changed = true;
+  }
+  // Never read by anything; the download defaults replaced it.
+  if ("downloadQuality" in stored) {
+    delete (stored as Record<string, unknown>).downloadQuality;
     changed = true;
   }
   if ("autoPlayEpisodeCount" in stored) {
