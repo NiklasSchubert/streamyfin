@@ -1,9 +1,11 @@
 package expo.modules.backgrounddownloader
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import expo.modules.kotlin.Promise
@@ -48,7 +50,7 @@ class BackgroundDownloaderModule : Module() {
   /// be touched from two of them at once. Methods suffixed `Locked` assume the lock is held.
   private val stateLock = Any()
   private val downloadTasks = mutableMapOf<Int, DownloadTaskInfo>()
-  private val downloadQueue = mutableListOf<QueuedDownload>()
+  private val downloadQueue = DownloadQueue<QueuedDownload>()
   private var taskIdCounter = 1
 
   @Volatile
@@ -82,11 +84,17 @@ class BackgroundDownloaderModule : Module() {
       "onDownloadProgress",
       "onDownloadComplete",
       "onDownloadError",
-      "onDownloadStarted"
+      "onDownloadStarted",
+      "onDownloadLog"
     )
 
     OnCreate {
       Log.d(TAG, "Module created")
+    }
+
+    // A start refused while the app was in the background waits for it here.
+    OnActivityEntersForeground {
+      synchronized(stateLock) { processNextInQueueLocked() }
     }
 
     OnDestroy {
@@ -121,27 +129,13 @@ class BackgroundDownloaderModule : Module() {
       try {
         Log.d(TAG, "Enqueuing download: url=${redactCredentials(urlString)}")
 
-        val taskId = synchronized(stateLock) {
-          // Add to queue
-          val wasEmpty = downloadQueue.isEmpty()
-          downloadQueue.add(
-            QueuedDownload(
-              url = urlString,
-              destinationPath = destinationPath,
-              itemId = metadata?.get("itemId") as? String,
-              headers = headers
-            )
-          )
-          Log.d(TAG, "Queue size: ${downloadQueue.size}")
-
-          // If queue was empty and no active downloads, start processing immediately
-          if (wasEmpty && downloadTasks.isEmpty()) {
-            processNextInQueueLocked()
-          } else {
-            // Return placeholder taskId for queued items
-            -1
-          }
-        }
+        val download = QueuedDownload(
+          url = urlString,
+          destinationPath = destinationPath,
+          itemId = metadata?.get("itemId") as? String,
+          headers = headers
+        )
+        val taskId = synchronized(stateLock) { enqueueLocked(download) }
         promise.resolve(taskId)
       } catch (e: Exception) {
         promise.reject("DOWNLOAD_ERROR", "Failed to enqueue download: ${e.message}", e)
@@ -153,19 +147,14 @@ class BackgroundDownloaderModule : Module() {
     AsyncFunction("enqueueSegmentedDownload") { urlString: String, destinationPath: String, itemRuntimeTicks: Double, metadata: Map<String, Any?>?, headers: Map<String, String>?, promise: Promise ->
       try {
         Log.d(TAG, "Enqueuing segmented download: url=${redactCredentials(urlString)}")
-        val taskId = synchronized(stateLock) {
-          val wasEmpty = downloadQueue.isEmpty()
-          downloadQueue.add(
-            QueuedDownload(
-              url = urlString,
-              destinationPath = destinationPath,
-              itemId = metadata?.get("itemId") as? String,
-              headers = headers,
-              segmentedRuntimeTicks = itemRuntimeTicks.toLong()
-            )
-          )
-          if (wasEmpty && downloadTasks.isEmpty()) processNextInQueueLocked() else -1
-        }
+        val download = QueuedDownload(
+          url = urlString,
+          destinationPath = destinationPath,
+          itemId = metadata?.get("itemId") as? String,
+          headers = headers,
+          segmentedRuntimeTicks = itemRuntimeTicks.toLong()
+        )
+        val taskId = synchronized(stateLock) { enqueueLocked(download) }
         promise.resolve(taskId)
       } catch (e: Exception) {
         promise.reject("DOWNLOAD_ERROR", "Failed to enqueue segmented download: ${e.message}", e)
@@ -236,7 +225,7 @@ class BackgroundDownloaderModule : Module() {
             taskInfo.destinationPath?.let { entry["destinationPath"] = it }
             entry
           }
-          val queued = downloadQueue.map { queuedItem ->
+          val queued = downloadQueue.items.map { queuedItem ->
             val entry = mutableMapOf<String, Any>(
               "taskId" to -1,
               "url" to queuedItem.url,
@@ -255,6 +244,15 @@ class BackgroundDownloaderModule : Module() {
     }
   }
 
+  /** @return the task id when this download started right away, -1 while it waits */
+  private fun enqueueLocked(download: QueuedDownload): Int {
+    downloadQueue.add(download)
+    Log.d(TAG, "Queue size: ${downloadQueue.size}")
+    // The download started may be an earlier one that had to wait, whose task id is not this one's.
+    val started = processNextInQueueLocked()
+    return if (started?.first === download) started.second else -1
+  }
+
   private fun startDownloadLocked(
     urlString: String,
     destinationPath: String?,
@@ -262,26 +260,30 @@ class BackgroundDownloaderModule : Module() {
     headers: Map<String, String>? = null,
     segmentedRuntimeTicks: Long? = null
   ): Int {
+    val destination = requireNotNull(destinationPath) { "Destination path is required" }
     val taskId = taskIdCounter++
 
-    if (destinationPath == null) {
-      throw IllegalArgumentException("Destination path is required")
-    }
-
-    downloadTasks[taskId] = DownloadTaskInfo(
-      url = urlString,
-      destinationPath = destinationPath,
-      itemId = itemId,
-      headers = headers
-    )
-
-    // Start foreground service if not running
     startDownloadService()
-    syncServiceLocked()
 
     Log.d(TAG, "Starting download: taskId=$taskId, url=${redactCredentials(urlString)}")
 
-    // Send started event
+    if (segmentedRuntimeTicks != null) {
+      startSegmentedDownload(taskId, urlString, destination, segmentedRuntimeTicks, headers)
+    } else {
+      startHttpDownload(taskId, urlString, destination, headers)
+    }
+
+    // Only a transfer that started is a task: one recorded before a start that then threw was
+    // never removed, and the queue waited on it until the app was restarted. The transfer's
+    // callbacks need the lock held here, so none of them can miss the task.
+    downloadTasks[taskId] = DownloadTaskInfo(
+      url = urlString,
+      destinationPath = destination,
+      itemId = itemId,
+      headers = headers
+    )
+    syncServiceLocked()
+
     val payload = mutableMapOf<String, Any>(
       "taskId" to taskId,
       "url" to urlString
@@ -289,15 +291,13 @@ class BackgroundDownloaderModule : Module() {
     itemId?.let { payload["itemId"] = it }
     sendEvent("onDownloadStarted", payload)
 
-    if (segmentedRuntimeTicks != null) {
-      startSegmentedDownload(taskId, urlString, destinationPath, segmentedRuntimeTicks, headers)
-      return taskId
-    }
+    return taskId
+  }
 
-    // Start the download with OkHttp
+  private fun startHttpDownload(taskId: Int, url: String, destinationPath: String, headers: Map<String, String>?) {
     downloadManager.startDownload(
       taskId = taskId,
-      url = urlString,
+      url = url,
       destinationPath = destinationPath,
       headers = headers,
       onProgress = { bytesWritten, totalBytes ->
@@ -310,35 +310,48 @@ class BackgroundDownloaderModule : Module() {
         handleError(taskId, error)
       }
     )
-
-    return taskId
   }
 
-  private fun processNextInQueueLocked(): Int {
-    // Check if queue has items
-    if (downloadQueue.isEmpty()) {
-      Log.d(TAG, "Queue is empty")
-      return -1
-    }
-
-    // Check if there are active downloads (one at a time)
+  /** @return the download started and its task id, or null when none did */
+  private fun processNextInQueueLocked(): Pair<QueuedDownload, Int>? {
+    // One at a time.
     if (downloadTasks.isNotEmpty()) {
       Log.d(TAG, "Active downloads in progress (${downloadTasks.size}), waiting...")
-      return -1
+      return null
     }
-
-    // Get next item from queue
-    val next = downloadQueue.removeAt(0)
-    Log.d(TAG, "Processing next in queue: ${redactCredentials(next.url)}")
-
-    return try {
-      startDownloadLocked(next.url, next.destinationPath, next.itemId, next.headers, next.segmentedRuntimeTicks)
-    } catch (e: Exception) {
-      Log.e(TAG, "Error processing queue item: ${e.message}", e)
-      // Try to process next item
-      processNextInQueueLocked()
-    }
+    return downloadQueue.startNext(::tryStartLocked, ::reportFailedStartLocked)
   }
+
+  private fun tryStartLocked(download: QueuedDownload): QueueStart =
+    try {
+      QueueStart.Started(
+        startDownloadLocked(download.url, download.destinationPath, download.itemId, download.headers, download.segmentedRuntimeTicks)
+      )
+    } catch (e: Exception) {
+      if (isBackgroundStartRefusal(e)) {
+        val message = "Download of item ${download.itemId} waits for the app to return to the foreground: " +
+          "Android does not let the download service start in the background"
+        Log.i(TAG, message)
+        sendEvent("onDownloadLog", mapOf("level" to "INFO", "message" to message))
+        QueueStart.Deferred
+      } else {
+        Log.e(TAG, "Queued download failed to start: ${redactCredentials(e.toString())}", e)
+        QueueStart.Failed(redactCredentials("Download could not start: $e"))
+      }
+    }
+
+  /** A queued download has no task id, so JS finds it by its item id alone. */
+  private fun reportFailedStartLocked(download: QueuedDownload, error: String) {
+    val payload = mutableMapOf<String, Any>(
+      "taskId" to -1,
+      "error" to error
+    )
+    download.itemId?.let { payload["itemId"] = it }
+    sendEvent("onDownloadError", payload)
+  }
+
+  private fun isBackgroundStartRefusal(e: Exception): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException
 
   private fun startSegmentedDownload(
     taskId: Int,

@@ -66,6 +66,11 @@ type StartInFlight = {
 };
 const startsInFlight = new Map<string, StartInFlight>();
 
+/** Items whose start has not finished handing the download to native yet. */
+export function startInFlightIds(): ReadonlySet<string> {
+  return new Set(startsInFlight.keys());
+}
+
 interface UseDownloadOperationsProps {
   processes: JobStatus[];
   setProcesses: (updater: (prev: JobStatus[]) => JobStatus[]) => void;

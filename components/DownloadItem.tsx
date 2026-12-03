@@ -395,6 +395,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             ? getDefaultPlaySettings(item, settings!).subtitleIndex
             : selectedOptions?.subtitleIndex;
 
+        // startBackgroundDownload has already reported and shown the failure; one item failing
+        // must not keep the rest of a season from starting.
         try {
           await startBackgroundDownload(
             url,
@@ -404,6 +406,7 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             downloadAudioIndex,
             downloadSubtitleIndex,
           );
+        } catch {
         } finally {
           finishPreparing(preparation);
         }

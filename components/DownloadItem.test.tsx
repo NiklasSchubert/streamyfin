@@ -1093,3 +1093,32 @@ describe("a download being prepared", () => {
     expect(screen.queryByText("home.downloads.preparing")).toBeNull();
   });
 });
+
+describe("DownloadItems, sending a whole season", () => {
+  beforeEach(() => {
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: { Id: "source", MediaStreams: [] },
+    });
+  });
+
+  // The first failed start rejected out of the dismissal timer: the episodes
+  // after it were never started, and the rejection went unhandled.
+  test("starts the other episodes when one fails to start", async () => {
+    mockStartBackgroundDownload.mockRejectedValueOnce(new Error("refused"));
+    await renderSeasonDownload([episode(1), episode(2)]);
+
+    await confirmDownload();
+
+    expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(2);
+    expect(mockStartBackgroundDownload).toHaveBeenLastCalledWith(
+      "http://server/download",
+      expect.objectContaining({ Id: "episode-2" }),
+      expect.anything(),
+      expect.anything(),
+      2,
+      12,
+    );
+  });
+});

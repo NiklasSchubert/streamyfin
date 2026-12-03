@@ -16,6 +16,12 @@ jest.mock("@/modules", () => ({
     return mockDownloader;
   },
 }));
+// The start bookkeeping lives in the operations hook, whose imports reach far beyond this spec;
+// what reconciliation needs from it is only which starts are under way.
+const mockStartsInFlight = new Set<string>();
+jest.mock("./useDownloadOperations", () => ({
+  startInFlightIds: () => new Set(mockStartsInFlight),
+}));
 jest.mock("@/utils/customHeaders", () =>
   jest.requireActual("@/test-utils/customHeaders").customHeadersModule(),
 );
@@ -26,6 +32,8 @@ type Modules = {
   pending: typeof import("../pendingDownloads");
   database: typeof import("../database");
   files: typeof import("@/test-utils/fileSystem");
+  rn: typeof import("react-native");
+  toast: typeof import("sonner-native").toast;
 };
 
 let launched: Modules | undefined;
@@ -44,6 +52,8 @@ const launch = (): Modules => {
       pending: require("../pendingDownloads"),
       database: require("../database"),
       files: require("@/test-utils/fileSystem"),
+      rn: require("react-native"),
+      toast: require("sonner-native").toast,
     };
   });
   if (!modules) throw new Error("the modules did not load");
@@ -101,6 +111,7 @@ const reconcile = async (modules: Modules, active: ActiveDownload[] = []) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockStartsInFlight.clear();
   mockDownloader.enqueueSegmentedDownload.mockResolvedValue(-1);
   jest.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -233,4 +244,124 @@ it("drops a started original download native no longer has", async () => {
 
   expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
   expect(modules.pending.getPendingDownload("item-1")).toBeUndefined();
+});
+
+describe("back in the foreground on Android", () => {
+  const HTTP_URL = "https://jellyfin.example/Items/item-1/Download";
+  const queuedRecord = {
+    ...segmentedRecord,
+    status: "queued" as const,
+    taskId: undefined,
+    inputUrl: HTTP_URL,
+    videoFileName: "show_s01e01.mp4",
+    segmented: false,
+  };
+
+  /** Launches with nothing to settle and hands back what the app does when it is in front again. */
+  const launchOnAndroid = async () => {
+    const modules = launch();
+    jest.replaceProperty(modules.rn.Platform, "OS", "android");
+    const addListener = jest.spyOn(modules.rn.AppState, "addEventListener");
+    mockDownloader.getActiveDownloads.mockResolvedValue([]);
+    let current: JobStatus[] = [];
+    const setProcesses = (updater: (prev: JobStatus[]) => JobStatus[]) => {
+      current = updater(current);
+    };
+    await modules.rtl.renderHook(() =>
+      modules.hook.useDownloadReconciliation({ setProcesses }),
+    );
+    const processes = () => current;
+    const onChange = addListener.mock.calls.at(-1)?.[1];
+    if (!onChange)
+      throw new Error("reconciliation does not follow the app state");
+    const foreground = async () => {
+      await modules.rtl.act(async () => {
+        onChange("active");
+      });
+    };
+    return { modules, processes, foreground };
+  };
+
+  // Native refused the start while the app was in the background and dropped it without a word;
+  // the card waited until the app was restarted.
+  it("re-enqueues a queued download native does not have", async () => {
+    const { modules, foreground } = await launchOnAndroid();
+    modules.pending.savePendingDownload(queuedRecord);
+
+    await foreground();
+
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledWith(
+      HTTP_URL,
+      "/documents/show_s01e01.mp4",
+      metadata,
+      undefined,
+    );
+  });
+
+  it("leaves a download native still has queued alone", async () => {
+    const { modules, foreground } = await launchOnAndroid();
+    modules.pending.savePendingDownload(queuedRecord);
+    mockDownloader.getActiveDownloads.mockResolvedValue([
+      { taskId: -1, url: HTTP_URL, itemId: "item-1", state: "queued" },
+    ]);
+
+    await foreground();
+
+    expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+    expect(mockDownloader.cancelQueuedDownload).not.toHaveBeenCalled();
+  });
+
+  // Its record is saved before native has it, so native's answer can miss it for a moment.
+  it("does not enqueue a download whose start is still under way", async () => {
+    const { modules, foreground } = await launchOnAndroid();
+    modules.pending.savePendingDownload(queuedRecord);
+    mockStartsInFlight.add("item-1");
+
+    await foreground();
+
+    expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+  });
+
+  it("asks native once while a check is still running", async () => {
+    const { modules, foreground } = await launchOnAndroid();
+    modules.pending.savePendingDownload(queuedRecord);
+    mockDownloader.getActiveDownloads.mockClear();
+    const answer: { resolve?: (active: ActiveDownload[]) => void } = {};
+    mockDownloader.getActiveDownloads.mockReturnValue(
+      new Promise((resolve) => {
+        answer.resolve = resolve;
+      }),
+    );
+
+    await foreground();
+    await foreground();
+    await modules.rtl.act(async () => answer.resolve?.([]));
+
+    expect(mockDownloader.getActiveDownloads).toHaveBeenCalledTimes(1);
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes down the card of a started download native lost, and says so", async () => {
+    const { modules, processes, foreground } = await launchOnAndroid();
+    modules.pending.savePendingDownload({
+      ...queuedRecord,
+      status: "downloading",
+      taskId: 4,
+    });
+    mockDownloader.getActiveDownloads.mockResolvedValue([
+      { taskId: 4, url: HTTP_URL, itemId: "item-1", state: "running" },
+    ]);
+    await foreground();
+    expect(processes()).toEqual([expect.objectContaining({ id: "item-1" })]);
+    mockDownloader.getActiveDownloads.mockResolvedValue([]);
+
+    await foreground();
+
+    expect(processes()).toEqual([]);
+    expect(modules.pending.getPendingDownload("item-1")).toBeUndefined();
+    expect(modules.toast.error).toHaveBeenCalledWith(
+      "home.downloads.toasts.download_failed",
+      expect.objectContaining({ id: "download-item-1" }),
+    );
+  });
 });
