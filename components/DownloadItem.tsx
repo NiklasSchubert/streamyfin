@@ -362,14 +362,18 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             ? getDefaultPlaySettings(item, settings!).subtitleIndex
             : selectedOptions?.subtitleIndex;
 
-        await startBackgroundDownload(
-          url,
-          item,
-          mediaSource,
-          selectedOptions?.bitrate || defaultBitrate,
-          downloadAudioIndex,
-          downloadSubtitleIndex,
-        );
+        // startBackgroundDownload has already reported and shown the failure; one item failing
+        // must not keep the rest of a season from starting.
+        try {
+          await startBackgroundDownload(
+            url,
+            item,
+            mediaSource,
+            selectedOptions?.bitrate || defaultBitrate,
+            downloadAudioIndex,
+            downloadSubtitleIndex,
+          );
+        } catch {}
       }
     },
     [
