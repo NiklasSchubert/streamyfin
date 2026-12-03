@@ -5,6 +5,11 @@
  */
 import type { DeviceProfile } from "@jellyfin/sdk/lib/generated-client/models";
 import { Platform } from "react-native";
+import {
+  AUTO_DOWNLOAD_FORMAT,
+  applyDownloadFormat,
+  type DownloadFormat,
+} from "./downloadOptions";
 import { type AudioTranscodeModeType, generateDeviceProfile } from "./native";
 import { getSubtitleProfiles } from "./subtitles";
 
@@ -31,12 +36,13 @@ const getVideoTransport = (videoCodec: string | null | undefined) => {
  */
 export const generateDownloadProfile = (
   audioMode: AudioTranscodeModeType = "auto",
+  format: DownloadFormat = AUTO_DOWNLOAD_FORMAT,
 ): DeviceProfile => {
   // Get the base profile with proper audio codec configuration
   const baseProfile = generateDeviceProfile({ audioMode });
 
   // Override with download-specific settings
-  return {
+  const downloadProfile: DeviceProfile = {
     ...baseProfile,
     Name: "1. MPV Download",
     // No bitrate cap of its own: "Max" in the quality picker has to mean the
@@ -57,6 +63,7 @@ export const generateDownloadProfile = (
       return profile;
     }),
   };
+  return applyDownloadFormat(downloadProfile, format);
 };
 
 // Default export for backward compatibility

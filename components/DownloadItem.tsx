@@ -19,6 +19,7 @@ import { toast } from "sonner-native";
 import { HEADER_ICON_SIZE } from "@/components/common/HeaderButton";
 import { HeaderIcon } from "@/components/common/HeaderIcon";
 import { Colors } from "@/constants/Colors";
+import { DOWNLOAD_OPTIONS_HINT_SHOWN_KEY } from "@/constants/Downloads";
 import useRouter from "@/hooks/useAppRouter";
 import useDefaultPlaySettings from "@/hooks/useDefaultPlaySettings";
 import { useDownload } from "@/providers/DownloadProvider";
@@ -27,19 +28,27 @@ import type { PreparingDownload } from "@/providers/Downloads/hooks/usePreparing
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 import { queueAtom } from "@/utils/atoms/queue";
 import { type Settings, useSettings } from "@/utils/atoms/settings";
-import { toDownloadBitrate } from "@/utils/bitrate";
+import {
+  type DownloadChoices,
+  downloadDefaultsFrom,
+  resolveDownloadAudioMode,
+} from "@/utils/downloadDefaults";
 import { getDefaultPlaySettings } from "@/utils/jellyfin/getDefaultPlaySettings";
 import { getDownloadStreamUrl } from "@/utils/jellyfin/media/getStreamUrl";
 import { logAndCaptureError, writeToLog } from "@/utils/log";
+import { storage } from "@/utils/mmkv";
+import { isVideoLikelyCopied } from "@/utils/profiles/downloadCopyGuess";
+import { maxChannelsForMode } from "@/utils/profiles/native";
 import { SUBTITLES_OFF } from "@/utils/subtitles/subtitleIndex";
 import { AudioTrackSelector } from "./AudioTrackSelector";
-import { type Bitrate, BitrateSelector } from "./BitrateSelector";
+import { BitrateSelector } from "./BitrateSelector";
 import { Button } from "./Button";
 import {
   SingleItemDownloadedIcon,
   SingleItemDownloadIcon,
 } from "./common/DownloadIcons";
 import { Text } from "./common/Text";
+import { DownloadFormatPickers } from "./downloads/DownloadFormatPickers";
 import { Loader } from "./Loader";
 import { MediaSourceSelector } from "./MediaSourceSelector";
 import ProgressCircle from "./ProgressCircle";
@@ -65,11 +74,22 @@ const PROGRESS_RING_SCALE = 0.79;
 const PROGRESS_RING_SIZE = Math.round(HEADER_ICON_SIZE * PROGRESS_RING_SCALE);
 const PROGRESS_RING_WIDTH = 2.5;
 
-export type SelectedOptions = {
-  bitrate: Bitrate;
+type SelectedOptions = {
   mediaSource: MediaSourceInfo | undefined;
   audioIndex: number | undefined;
   subtitleIndex: number;
+};
+
+/** Chosen for one download; without tracks, each item takes its defaults. */
+interface DownloadRequestChoices extends DownloadChoices {
+  tracks?: SelectedOptions;
+}
+
+/** Shows once ever, after the first download a tap started. */
+const showOptionsHintOnce = () => {
+  if (storage.getBoolean(DOWNLOAD_OPTIONS_HINT_SHOWN_KEY)) return;
+  storage.set(DOWNLOAD_OPTIONS_HINT_SHOWN_KEY, true);
+  toast.info(t("item_card.download.long_press_hint"));
 };
 
 /** A track picked in the sheet, with the version it was picked on. */
@@ -154,10 +174,6 @@ export const DownloadItems: React.FC<DownloadProps> = ({
 
   const bottomSheetModalRef = useRef<BottomSheetModal>(null);
 
-  const handlePresentModalPress = useCallback(() => {
-    bottomSheetModalRef.current?.present();
-  }, []);
-
   const handleSheetChanges = useCallback((_index: number) => {
     // Modal state tracking handled by BottomSheetModal
   }, []);
@@ -180,30 +196,31 @@ export const DownloadItems: React.FC<DownloadProps> = ({
   const optionsItem =
     itemsNotDownloaded.length === 1 ? itemsNotDownloaded[0] : items[0];
 
-  const {
-    defaultAudioIndex,
-    defaultBitrate: defaultPlaybackBitrate,
-    defaultMediaSource,
-    defaultSubtitleIndex,
-  } = useDefaultPlaySettings(optionsItem, settings);
-  // The sheet offers no Auto: a download is made at Max instead.
-  const defaultBitrate = toDownloadBitrate(defaultPlaybackBitrate);
+  const { defaultAudioIndex, defaultMediaSource, defaultSubtitleIndex } =
+    useDefaultPlaySettings(optionsItem, settings);
+  const downloadDefaults = useMemo(
+    () => downloadDefaultsFrom(settings),
+    [settings],
+  );
+  const [sheetChoices, setSheetChoices] =
+    useState<DownloadChoices>(downloadDefaults);
 
-  // Initialize selectedOptions with default values
-  useEffect(() => {
-    setSelectedOptions(() => ({
-      bitrate: defaultBitrate,
+  const resetSheet = useCallback(() => {
+    setSelectedOptions({
       mediaSource: defaultMediaSource ?? undefined,
       subtitleIndex: defaultSubtitleIndex ?? -1,
       audioIndex: defaultAudioIndex,
-    }));
+    });
     setPicks({});
+    setSheetChoices(downloadDefaults);
   }, [
     defaultAudioIndex,
-    defaultBitrate,
     defaultSubtitleIndex,
     defaultMediaSource,
+    downloadDefaults,
   ]);
+
+  useEffect(resetSheet, [resetSheet]);
 
   const itemsToDownload = useMemo(() => {
     if (downloadUnwatchedOnly) {
@@ -274,22 +291,24 @@ export const DownloadItems: React.FC<DownloadProps> = ({
   };
 
   const initiateDownload = useCallback(
-    async (preparations: readonly PreparingDownload[]) => {
+    async (
+      preparations: readonly PreparingDownload[],
+      choices: DownloadRequestChoices,
+    ) => {
       const items = preparations.map(({ item }) => item);
       if (!api || !user?.Id || items.some((p) => !p.Id)) {
         throw new Error(
           "DownloadItem ~ initiateDownload: No api or user or item",
         );
       }
+      const tracksOf = (item: BaseItemDto) =>
+        choices.tracks ?? getDefaultPlaySettings(item, settings);
       // Reachable by pressing download, unlike the broken state above: the
       // user is told and nothing is reported. The local log keeps what kind of
       // item it was.
-      if (
-        lacksMediaSource(
-          itemsNotDownloaded.length,
-          selectedOptions?.mediaSource,
-        )
-      ) {
+      const firstItem = items.at(0);
+      const firstSource = firstItem && tracksOf(firstItem).mediaSource;
+      if (lacksMediaSource(itemsNotDownloaded.length, firstSource)) {
         writeToLog("WARN", "Download turned down: item has no media source", {
           itemType: items[0]?.Type,
         });
@@ -320,13 +339,7 @@ export const DownloadItems: React.FC<DownloadProps> = ({
         }
 
         const { mediaSource, audioIndex, subtitleIndex } =
-          itemsNotDownloaded.length > 1
-            ? getDefaultPlaySettings(itemForDownload, settings!)
-            : {
-                mediaSource: selectedOptions?.mediaSource,
-                audioIndex: selectedOptions?.audioIndex,
-                subtitleIndex: selectedOptions?.subtitleIndex,
-              };
+          tracksOf(itemForDownload);
 
         // Awaited with Promise.all over a season: a throw would abort the batch.
         const downloadDetails = await getDownloadStreamUrl({
@@ -336,9 +349,9 @@ export const DownloadItems: React.FC<DownloadProps> = ({
           mediaSourceId: mediaSource?.Id,
           audioStreamIndex: audioIndex ?? -1,
           subtitleStreamIndex: subtitleIndex ?? -1,
-          maxStreamingBitrate: (selectedOptions?.bitrate || defaultBitrate)
-            .value,
-          audioMode: settings?.audioTranscodeMode,
+          maxStreamingBitrate: choices.bitrate.value,
+          audioMode: resolveDownloadAudioMode(choices.audioMode, settings),
+          format: choices.format,
         }).catch((error) => {
           logAndCaptureError("Getting download stream URL failed", error, {
             itemType: itemForDownload.Type,
@@ -351,6 +364,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
           url: downloadDetails?.url,
           item: itemForDownload,
           mediaSource: downloadDetails?.mediaSource,
+          audioIndex,
+          subtitleIndex,
         };
       };
 
@@ -364,6 +379,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             url: undefined,
             item: preparation.item,
             mediaSource: undefined,
+            audioIndex: undefined,
+            subtitleIndex: undefined,
           };
         };
 
@@ -372,7 +389,14 @@ export const DownloadItems: React.FC<DownloadProps> = ({
           prepareDownload(preparation).catch(failedPreparation(preparation)),
         ),
       );
-      for (const { preparation, url, item, mediaSource } of downloadDetails) {
+      for (const {
+        preparation,
+        url,
+        item,
+        mediaSource,
+        audioIndex,
+        subtitleIndex,
+      } of downloadDetails) {
         // Cancelled from its card while the server answered. No await may
         // come between this check and the start, or a cancel would slip in.
         if (!isStillPreparing(preparation)) continue;
@@ -385,16 +409,6 @@ export const DownloadItems: React.FC<DownloadProps> = ({
           );
           continue;
         }
-        // Get the audio/subtitle indices that were used for this download
-        const downloadAudioIndex =
-          itemsNotDownloaded.length > 1
-            ? getDefaultPlaySettings(item, settings!).audioIndex
-            : selectedOptions?.audioIndex;
-        const downloadSubtitleIndex =
-          itemsNotDownloaded.length > 1
-            ? getDefaultPlaySettings(item, settings!).subtitleIndex
-            : selectedOptions?.subtitleIndex;
-
         // startBackgroundDownload has already reported and shown the failure; one item failing
         // must not keep the rest of a season from starting.
         try {
@@ -402,9 +416,9 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             url,
             item,
             mediaSource,
-            selectedOptions?.bitrate || defaultBitrate,
-            downloadAudioIndex,
-            downloadSubtitleIndex,
+            choices.bitrate,
+            audioIndex,
+            subtitleIndex,
           );
         } catch {
         } finally {
@@ -416,9 +430,7 @@ export const DownloadItems: React.FC<DownloadProps> = ({
       api,
       user?.Id,
       itemsNotDownloaded,
-      selectedOptions,
       settings,
-      defaultBitrate,
       isStillPreparing,
       finishPreparing,
       startBackgroundDownload,
@@ -435,10 +447,15 @@ export const DownloadItems: React.FC<DownloadProps> = ({
       // which together leave seconds without any sign of the download.
       const preparations = startPreparing(itemsToDownload);
       closeModal();
+      const choices: DownloadRequestChoices = {
+        ...sheetChoices,
+        // The sheet offers tracks only for a single item left to download.
+        tracks: itemsNotDownloaded.length === 1 ? selectedOptions : undefined,
+      };
 
       // Wait for modal dismiss animation to complete
       setTimeout(() => {
-        initiateDownload(preparations).finally(() =>
+        initiateDownload(preparations, choices).finally(() =>
           finishPreparing(...preparations),
         );
       }, 300);
@@ -451,10 +468,50 @@ export const DownloadItems: React.FC<DownloadProps> = ({
     closeModal,
     initiateDownload,
     itemsToDownload,
+    itemsNotDownloaded.length,
+    selectedOptions,
+    sheetChoices,
     userCanDownload,
     startPreparing,
     finishPreparing,
   ]);
+
+  const downloadWithDefaults = () => {
+    if (userCanDownload !== true) {
+      toast.error(
+        t("home.downloads.toasts.you_are_not_allowed_to_download_files"),
+      );
+      return;
+    }
+    const preparations = startPreparing(itemsNotDownloaded);
+    initiateDownload(preparations, downloadDefaults).finally(() =>
+      finishPreparing(...preparations),
+    );
+    showOptionsHintOnce();
+  };
+
+  const openOptions = () => {
+    resetSheet();
+    bottomSheetModalRef.current?.present();
+  };
+
+  const copyHintSource =
+    itemsNotDownloaded.length === 1 ? selectedOptions?.mediaSource : undefined;
+  const showsCopyHint =
+    Platform.OS === "android" &&
+    !!copyHintSource &&
+    isVideoLikelyCopied({
+      source: copyHintSource,
+      audioIndex: selectedOptions?.audioIndex,
+      subtitleIndex: selectedOptions?.subtitleIndex,
+      format: sheetChoices.format,
+      maxBitrate: sheetChoices.bitrate.value,
+      maxAudioChannels: Number(
+        maxChannelsForMode(
+          resolveDownloadAudioMode(sheetChoices.audioMode, settings),
+        ),
+      ),
+    });
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -506,8 +563,10 @@ export const DownloadItems: React.FC<DownloadProps> = ({
     return <MissingDownloadIconComponent />;
   };
 
+  const isInProgress = itemsProcesses.length > 0 || itemsPreparing.length > 0;
+  const canStartDownload = !isInProgress && !itemsQueued && !allItemsDownloaded;
+
   const onButtonPress = () => {
-    const isInProgress = itemsProcesses.length > 0 || itemsPreparing.length > 0;
     if (isInProgress) {
       navigateToDownloads();
     } else if (itemsQueued) {
@@ -515,13 +574,37 @@ export const DownloadItems: React.FC<DownloadProps> = ({
     } else if (allItemsDownloaded) {
       onDownloadedPress();
     } else {
-      handlePresentModalPress();
+      downloadWithDefaults();
     }
   };
 
+  const onButtonLongPress = () => {
+    if (canStartDownload) {
+      openOptions();
+    } else {
+      onButtonPress();
+    }
+  };
+
+  // Screen readers reach the long press through an action of its own.
+  const optionsAccessibility = canStartDownload
+    ? {
+        accessibilityHint: t("item_card.download.options_accessibility_hint"),
+        accessibilityActions: [
+          { name: "longpress", label: t("item_card.download.options_action") },
+        ],
+        onAccessibilityAction: openOptions,
+      }
+    : {};
+
   return (
     <View {...props}>
-      <RoundButton size={size} onPress={onButtonPress}>
+      <RoundButton
+        size={size}
+        onPress={onButtonPress}
+        onLongPress={onButtonLongPress}
+        {...optionsAccessibility}
+      >
         {renderButtonContent()}
       </RoundButton>
       <BottomSheetModal
@@ -557,14 +640,16 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             <View className='flex flex-col space-y-2 w-full'>
               <View className='items-start'>
                 <BitrateSelector
-                  onChange={(val) =>
-                    setSelectedOptions(
-                      (prev) => prev && { ...prev, bitrate: val },
-                    )
+                  onChange={(bitrate) =>
+                    setSheetChoices((prev) => ({ ...prev, bitrate }))
                   }
-                  selected={selectedOptions?.bitrate}
+                  selected={sheetChoices.bitrate}
                 />
               </View>
+              <DownloadFormatPickers
+                choices={sheetChoices}
+                onChange={setSheetChoices}
+              />
               {itemsNotDownloaded.length > 1 && (
                 <View className='flex flex-row items-center justify-between w-full py-2'>
                   <Text>{t("item_card.download.download_unwatched_only")}</Text>
@@ -645,6 +730,11 @@ export const DownloadItems: React.FC<DownloadProps> = ({
               )}
             </View>
 
+            {showsCopyHint && (
+              <Text className='text-xs text-neutral-400'>
+                {t("item_card.download.copy_hint")}
+              </Text>
+            )}
             <Button onPress={acceptDownloadOptions} color='purple'>
               {t("item_card.download.download_button")}
             </Button>

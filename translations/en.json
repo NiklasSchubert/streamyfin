@@ -670,6 +670,10 @@
           "help": "For each kind of notification, in Android's settings"
         },
         "account_footer": "These choices follow your account on every device."
+      },
+      "downloads": {
+        "title": "Download defaults",
+        "description": "Used when you tap the download button. Long-press it to choose for one download."
       }
     },
     "sessions": {
@@ -1084,7 +1088,18 @@
       "download_movie": "Download movie",
       "download_x_item": "Download {{item_count}} items",
       "download_unwatched_only": "Unwatched only",
-      "download_button": "Download"
+      "download_button": "Download",
+      "video_codec": "Video codec",
+      "resolution": "Resolution",
+      "audio_codec": "Audio codec",
+      "audio_channels": "Audio channels",
+      "codec_auto": "Auto",
+      "resolution_original": "Original",
+      "audio_channels_playback": "Same as playback",
+      "long_press_hint": "Long-press the download button for options",
+      "options_accessibility_hint": "Long-press for download options",
+      "options_action": "Download options",
+      "copy_hint": "The video will be copied rather than re-encoded; each resume after a dropped connection may lose about 0.2 s of audio."
     },
     "mark_played": "Mark as watched",
     "mark_unplayed": "Mark as unwatched",

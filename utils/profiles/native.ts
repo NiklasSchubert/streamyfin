@@ -92,7 +92,9 @@ const getAudioCodecProfile = (platform: PlatformType) => {
  * rule is player-agnostic (the player decodes; the cap just tells the
  * server when to transcode down).
  */
-const maxChannelsForMode = (audioMode: AudioTranscodeModeType): string => {
+export const maxChannelsForMode = (
+  audioMode: AudioTranscodeModeType,
+): string => {
   switch (audioMode) {
     case "stereo":
       return "2";
