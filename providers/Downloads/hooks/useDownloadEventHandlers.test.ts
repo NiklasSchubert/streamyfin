@@ -4,11 +4,13 @@ import { toast } from "sonner-native";
 import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadLogEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "@/modules";
 import { DOCUMENTS, fakeFiles } from "@/test-utils/fileSystem";
 import { clearMmkv } from "@/test-utils/mmkv";
+import { writeToLog } from "@/utils/log";
 
 // The pending records and the downloads database are real, over the MMKV double: together they
 // are what says whether a completed file belongs to anything.
@@ -17,6 +19,7 @@ const mockListeners: {
   progress?: (event: DownloadProgressEvent) => void;
   complete?: (event: DownloadCompleteEvent) => Promise<void>;
   error?: (event: DownloadErrorEvent) => Promise<void>;
+  log?: (event: DownloadLogEvent) => void;
 } = {};
 const mockCancelDownload = jest.fn();
 const mockCancelSegmentedDownload = jest.fn();
@@ -39,6 +42,10 @@ jest.mock("@/modules", () => ({
     },
     addCompleteListener: (listener: typeof mockListeners.complete) => {
       mockListeners.complete = listener;
+      return { remove: () => {} };
+    },
+    addLogListener: (listener: typeof mockListeners.log) => {
+      mockListeners.log = listener;
       return { remove: () => {} };
     },
   },
@@ -346,6 +353,45 @@ describe("a download that fails", () => {
       description: "The server could not convert Neverland.",
       duration: DOWNLOAD_FAILURE_TOAST_DURATION_MS,
     });
+  });
+
+  // A queued download native could not start used to stay in the queue with no event, its card
+  // waiting for good. It has no task id, so native reports it by item id with -1.
+  it("takes down a queued download native could not start", async () => {
+    savePendingDownload({ ...record, status: "queued", taskId: undefined });
+    const updateProcess = jest.fn();
+    const removeProcess = jest.fn();
+    const error = await listenerFor("error", removeProcess, { updateProcess });
+
+    await error({
+      taskId: -1,
+      itemId: "item-1",
+      error: "Download could not start: java.lang.IllegalArgumentException",
+    });
+    jest.runOnlyPendingTimers();
+
+    expect(getPendingDownload("item-1")).toBeUndefined();
+    expect(updateProcess).toHaveBeenCalledWith("item-1", { status: "error" });
+    expect(removeProcess).toHaveBeenCalledWith("item-1");
+    expect(mockGetNotificationContent).toHaveBeenCalledWith(
+      item,
+      expect.any(Function),
+      { kind: "other" },
+    );
+  });
+});
+
+describe("a line native logs", () => {
+  // A start put off until the app is back in front was visible in adb only.
+  it("goes to the app's own log", async () => {
+    const log = await listenerFor("log");
+
+    log({ level: "INFO", message: "Download of item item-1 waits" });
+
+    expect(writeToLog).toHaveBeenCalledWith(
+      "INFO",
+      "[Downloads] Download of item item-1 waits",
+    );
   });
 });
 

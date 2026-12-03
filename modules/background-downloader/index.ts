@@ -5,6 +5,7 @@ import type {
   DownloadActivityMetadata,
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadLogEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "./src/BackgroundDownloader.types";
@@ -81,6 +82,11 @@ export interface BackgroundDownloader {
 
   addStartedListener(
     listener: (event: DownloadStartedEvent) => void,
+  ): EventSubscription;
+
+  /** Android only; never fires elsewhere. */
+  addLogListener(
+    listener: (event: DownloadLogEvent) => void,
   ): EventSubscription;
 }
 
@@ -204,6 +210,14 @@ const BackgroundDownloader: BackgroundDownloader = {
       listener,
     );
   },
+
+  addLogListener(
+    listener: (event: DownloadLogEvent) => void,
+  ): EventSubscription {
+    // The iOS module declares no such event.
+    if (Platform.OS !== "android") return { remove: () => {} };
+    return BackgroundDownloaderModule.addListener("onDownloadLog", listener);
+  },
 };
 
 export default BackgroundDownloader;
@@ -213,6 +227,7 @@ export type {
   DownloadActivityMetadata,
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadLogEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 };

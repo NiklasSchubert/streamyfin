@@ -9,6 +9,7 @@ import {
 import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadLogEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "@/modules";
@@ -359,4 +360,16 @@ export function useDownloadEventHandlers({
 
     return () => errorSub.remove();
   }, [updateProcess, removeProcess, t]);
+
+  // What native decides on its own, like a start put off until the app is back in front, would
+  // otherwise only reach adb.
+  useEffect(() => {
+    const logSub = BackgroundDownloader.addLogListener(
+      (event: DownloadLogEvent) => {
+        writeToLog(event.level, `[Downloads] ${event.message}`);
+      },
+    );
+
+    return () => logSub.remove();
+  }, []);
 }

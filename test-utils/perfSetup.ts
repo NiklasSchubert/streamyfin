@@ -67,6 +67,7 @@ jest.mock("@/modules", () => {
       addProgressListener: () => ({ remove: () => {} }),
       addCompleteListener: () => ({ remove: () => {} }),
       addErrorListener: () => ({ remove: () => {} }),
+      addLogListener: () => ({ remove: () => {} }),
       setLiveActivityEnabled: () => {},
     },
   };

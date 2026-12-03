@@ -31,6 +31,12 @@ export interface DownloadStartedEvent {
   itemId?: string;
 }
 
+/** Android only: a native line for the app's own log, such as a start put off until the app is in front. */
+export interface DownloadLogEvent {
+  level: "INFO" | "WARN" | "ERROR";
+  message: string;
+}
+
 export interface ActiveDownload {
   /** Native task id; `-1` for queued entries, which have no task yet. */
   taskId: number;

@@ -3,6 +3,7 @@ export type {
   ActiveDownload,
   DownloadCompleteEvent,
   DownloadErrorEvent,
+  DownloadLogEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "./background-downloader";
