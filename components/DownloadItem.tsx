@@ -14,7 +14,7 @@ import { t } from "i18next";
 import { useAtom } from "jotai";
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, Switch, View, type ViewProps } from "react-native";
+import { Platform, Switch, View, type ViewProps } from "react-native";
 import { toast } from "sonner-native";
 import { HEADER_ICON_SIZE } from "@/components/common/HeaderButton";
 import { HeaderIcon } from "@/components/common/HeaderIcon";
@@ -23,6 +23,7 @@ import useRouter from "@/hooks/useAppRouter";
 import useDefaultPlaySettings from "@/hooks/useDefaultPlaySettings";
 import { useDownload } from "@/providers/DownloadProvider";
 import { lacksMediaSource } from "@/providers/Downloads/downloadRequest";
+import type { PreparingDownload } from "@/providers/Downloads/hooks/usePreparingDownloads";
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 import { queueAtom } from "@/utils/atoms/queue";
 import { type Settings, useSettings } from "@/utils/atoms/settings";
@@ -129,7 +130,15 @@ export const DownloadItems: React.FC<DownloadProps> = ({
   const router = useRouter();
   const [downloadUnwatchedOnly, setDownloadUnwatchedOnly] = useState(false);
 
-  const { processes, startBackgroundDownload, downloadedItems } = useDownload();
+  const {
+    processes,
+    preparingDownloads,
+    startPreparing,
+    finishPreparing,
+    isStillPreparing,
+    startBackgroundDownload,
+    downloadedItems,
+  } = useDownload();
   const downloadedFiles = downloadedItems;
 
   const [selectedOptions, setSelectedOptions] = useState<
@@ -214,6 +223,14 @@ export const DownloadItems: React.FC<DownloadProps> = ({
     [processes, itemIds],
   );
 
+  const itemsPreparing = useMemo(
+    () =>
+      preparingDownloads.filter(
+        ({ item }) => item.Id && itemIds.includes(item.Id),
+      ),
+    [preparingDownloads, itemIds],
+  );
+
   const progress = useMemo(() => {
     if (itemIds.length === 1)
       return itemsProcesses.reduce((acc, p) => acc + (p.progress || 0), 0);
@@ -257,7 +274,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
   };
 
   const initiateDownload = useCallback(
-    async (...items: BaseItemDto[]) => {
+    async (preparations: readonly PreparingDownload[]) => {
+      const items = preparations.map(({ item }) => item);
       if (!api || !user?.Id || items.some((p) => !p.Id)) {
         throw new Error(
           "DownloadItem ~ initiateDownload: No api or user or item",
@@ -278,7 +296,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
         toast.error(t("home.downloads.toasts.no_media_source_to_download"));
         return;
       }
-      const downloadDetailsPromises = items.map(async (item) => {
+      const prepareDownload = async (preparation: PreparingDownload) => {
+        const { item } = preparation;
         // Ensure the snapshot we store offline carries the Chapters array.
         // Page-level fetches sometimes use a fields filter that omits it; the
         // offline player would then render no chapter ticks / list.
@@ -328,26 +347,40 @@ export const DownloadItems: React.FC<DownloadProps> = ({
         });
 
         return {
+          preparation,
           url: downloadDetails?.url,
           item: itemForDownload,
           mediaSource: downloadDetails?.mediaSource,
         };
-      });
+      };
 
-      const downloadDetails = await Promise.all(downloadDetailsPromises);
-      for (const { url, item, mediaSource } of downloadDetails) {
-        if (!url) {
-          Alert.alert(
-            t("home.downloads.something_went_wrong"),
-            t("home.downloads.could_not_get_stream_url_from_jellyfin"),
-          );
-          continue;
-        }
-        if (!mediaSource) {
-          console.error(`Could not get download URL for ${item.Name}`);
+      const failedPreparation =
+        (preparation: PreparingDownload) => (error: unknown) => {
+          logAndCaptureError("Preparing a download failed", error, {
+            itemType: preparation.item.Type,
+          });
+          return {
+            preparation,
+            url: undefined,
+            item: preparation.item,
+            mediaSource: undefined,
+          };
+        };
+
+      const downloadDetails = await Promise.all(
+        preparations.map((preparation) =>
+          prepareDownload(preparation).catch(failedPreparation(preparation)),
+        ),
+      );
+      for (const { preparation, url, item, mediaSource } of downloadDetails) {
+        // Cancelled from its card while the server answered. No await may
+        // come between this check and the start, or a cancel would slip in.
+        if (!isStillPreparing(preparation)) continue;
+        if (!url || !mediaSource) {
+          finishPreparing(preparation);
           toast.error(
-            t("home.downloads.toasts.could_not_get_download_url_for_item", {
-              itemName: item.Name,
+            t("home.downloads.toasts.could_not_prepare_download_for_item", {
+              item: item.Name,
             }),
           );
           continue;
@@ -362,14 +395,18 @@ export const DownloadItems: React.FC<DownloadProps> = ({
             ? getDefaultPlaySettings(item, settings!).subtitleIndex
             : selectedOptions?.subtitleIndex;
 
-        await startBackgroundDownload(
-          url,
-          item,
-          mediaSource,
-          selectedOptions?.bitrate || defaultBitrate,
-          downloadAudioIndex,
-          downloadSubtitleIndex,
-        );
+        try {
+          await startBackgroundDownload(
+            url,
+            item,
+            mediaSource,
+            selectedOptions?.bitrate || defaultBitrate,
+            downloadAudioIndex,
+            downloadSubtitleIndex,
+          );
+        } finally {
+          finishPreparing(preparation);
+        }
       }
     },
     [
@@ -379,6 +416,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
       selectedOptions,
       settings,
       defaultBitrate,
+      isStillPreparing,
+      finishPreparing,
       startBackgroundDownload,
     ],
   );
@@ -389,18 +428,30 @@ export const DownloadItems: React.FC<DownloadProps> = ({
         throw new Error("No item id");
       }
 
+      // Shown before the wait below and the server round trips after it,
+      // which together leave seconds without any sign of the download.
+      const preparations = startPreparing(itemsToDownload);
       closeModal();
 
       // Wait for modal dismiss animation to complete
       setTimeout(() => {
-        initiateDownload(...itemsToDownload);
+        initiateDownload(preparations).finally(() =>
+          finishPreparing(...preparations),
+        );
       }, 300);
     } else {
       toast.error(
         t("home.downloads.toasts.you_are_not_allowed_to_download_files"),
       );
     }
-  }, [closeModal, initiateDownload, itemsToDownload, userCanDownload]);
+  }, [
+    closeModal,
+    initiateDownload,
+    itemsToDownload,
+    userCanDownload,
+    startPreparing,
+    finishPreparing,
+  ]);
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -420,6 +471,12 @@ export const DownloadItems: React.FC<DownloadProps> = ({
       itemIds.length === 1
         ? itemsProcesses.length > 0
         : itemsInProgressOrQueued > 1;
+
+    const isOnlyPreparing =
+      itemsPreparing.length > 0 && itemsProcesses.length === 0;
+    if (isOnlyPreparing) {
+      return <Loader />;
+    }
 
     if (processes.length > 0 && shouldShowProgress) {
       return progress === 0 ? (
@@ -447,7 +504,8 @@ export const DownloadItems: React.FC<DownloadProps> = ({
   };
 
   const onButtonPress = () => {
-    if (processes && itemsProcesses.length > 0) {
+    const isInProgress = itemsProcesses.length > 0 || itemsPreparing.length > 0;
+    if (isInProgress) {
       navigateToDownloads();
     } else if (itemsQueued) {
       navigateToDownloads();

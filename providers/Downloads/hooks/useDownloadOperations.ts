@@ -45,6 +45,7 @@ import {
   type VideoTransfer,
 } from "../videoTransfer";
 import { clearSpeedData } from "./useDownloadSpeedCalculator";
+import { usePreparingDownloads } from "./usePreparingDownloads";
 
 /**
  * Starts that have not finished handing their download to native yet, by item id.
@@ -88,6 +89,7 @@ export function useDownloadOperations({
   const { t } = useTranslation();
   const { saveSeriesPrimaryImage } = useDownloadHelper();
   const { saveImage } = useImageStorage();
+  const { cancelPreparing } = usePreparingDownloads();
 
   const startBackgroundDownload = useCallback(
     async (
@@ -346,6 +348,7 @@ export function useDownloadOperations({
 
   const cancelDownload = useCallback(
     async (id: string) => {
+      cancelPreparing(id);
       const start = startsInFlight.get(id);
       if (start) {
         start.cancelled = true;
@@ -384,7 +387,7 @@ export function useDownloadOperations({
       }
       toast.info(t("home.downloads.toasts.download_cancelled"));
     },
-    [api, removeProcess, t],
+    [api, cancelPreparing, removeProcess, t],
   );
 
   const deleteFile = useCallback(

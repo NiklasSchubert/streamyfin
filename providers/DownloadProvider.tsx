@@ -22,6 +22,7 @@ import { useDownloadEventHandlers } from "./Downloads/hooks/useDownloadEventHand
 import { useDownloadedItems } from "./Downloads/hooks/useDownloadedItems";
 import { useDownloadOperations } from "./Downloads/hooks/useDownloadOperations";
 import { useDownloadReconciliation } from "./Downloads/hooks/useDownloadReconciliation";
+import { usePreparingDownloads } from "./Downloads/hooks/usePreparingDownloads";
 import { setDownloadLiveActivityEnabled } from "./Downloads/liveActivity";
 import type { JobStatus } from "./Downloads/types";
 import { apiAtom } from "./JellyfinProvider";
@@ -48,6 +49,12 @@ function useDownloadProvider() {
   }, [liveActivityEnabled]);
 
   const downloadedItems = useDownloadedItems(refreshKey);
+  const {
+    preparingDownloads,
+    startPreparing,
+    finishPreparing,
+    isStillPreparing,
+  } = usePreparingDownloads();
 
   // Trigger refresh of download lists
   const triggerRefresh = useCallback(() => {
@@ -139,6 +146,10 @@ function useDownloadProvider() {
 
   return {
     processes,
+    preparingDownloads,
+    startPreparing,
+    finishPreparing,
+    isStillPreparing,
     startBackgroundDownload,
     downloadedItems, // Reactive value that auto-updates
     refreshKey,
@@ -169,6 +180,10 @@ export function useDownload() {
   if (Platform.isTV) {
     return {
       processes: [],
+      preparingDownloads: [],
+      startPreparing: () => [],
+      finishPreparing: () => {},
+      isStillPreparing: () => false,
       startBackgroundDownload: async () => {},
       downloadedItems: [],
       refreshKey: 0,
