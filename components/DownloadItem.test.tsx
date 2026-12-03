@@ -1,12 +1,15 @@
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { getDefaultStore } from "jotai";
 import { toast } from "sonner-native";
+import { preparingDownloadsAtom } from "@/providers/Downloads/hooks/usePreparingDownloads";
 import { clearMmkv } from "@/test-utils/mmkv";
 import type { Settings } from "@/utils/atoms/settings";
 import { getDownloadStreamUrl } from "@/utils/jellyfin/media/getStreamUrl";
 import { logAndCaptureError, writeToLog } from "@/utils/log";
 import { rememberSeriesTrack } from "@/utils/seriesTrackMemory";
 import { DownloadItems, DownloadSingleItem } from "./DownloadItem";
+import ActiveDownloads from "./downloads/ActiveDownloads";
 import type { OptionGroup } from "./PlatformDropdown";
 
 const mockStartBackgroundDownload = jest.fn();
@@ -17,13 +20,25 @@ let mockIconMounts: Record<string, number> = {};
 // The icons on screen now, by name: a remount and a vanished icon both show.
 let mockIconsShown: Record<string, number> = {};
 
-jest.mock("@/providers/DownloadProvider", () => ({
-  useDownload: () => ({
-    processes: mockProcesses,
-    downloadedItems: mockDownloadedItems,
-    startBackgroundDownload: mockStartBackgroundDownload,
-  }),
-}));
+// The preparing state is the real one. cancelDownload stands in for the
+// provider's, which ends the preparation (useDownloadOperations.test.ts).
+jest.mock("@/providers/DownloadProvider", () => {
+  const { usePreparingDownloads } = jest.requireActual(
+    "@/providers/Downloads/hooks/usePreparingDownloads",
+  );
+  return {
+    useDownload: () => {
+      const preparing = usePreparingDownloads();
+      return {
+        processes: mockProcesses,
+        downloadedItems: mockDownloadedItems,
+        startBackgroundDownload: mockStartBackgroundDownload,
+        cancelDownload: async (id: string) => preparing.cancelPreparing(id),
+        ...preparing,
+      };
+    },
+  };
+});
 jest.mock("@/providers/JellyfinProvider", () => {
   const { atom } = jest.requireActual("jotai");
   return {
@@ -33,6 +48,13 @@ jest.mock("@/providers/JellyfinProvider", () => {
       Policy: { EnableContentDownloading: true },
     }),
   };
+});
+// The failure toast is about the item it names, so the values a string is
+// built with show in it.
+jest.mock("i18next", () => {
+  const t = (key: string, values?: Record<string, unknown>) =>
+    values ? `${key} ${JSON.stringify(values)}` : key;
+  return { __esModule: true, t, default: { t } };
 });
 jest.mock("@/utils/atoms/settings", () => ({
   useSettings: () => ({ settings: mockSettings }),
@@ -156,9 +178,11 @@ beforeEach(() => {
   mockProcesses = [];
   mockIconMounts = {};
   mockIconsShown = {};
+  getDefaultStore().set(preparingDownloadsAtom, []);
 });
 
 afterEach(() => {
+  jest.clearAllTimers();
   jest.useRealTimers();
 });
 
@@ -976,5 +1000,96 @@ describe("DownloadItems, sending one episode of a season", () => {
         subtitleStreamIndex: 12,
       }),
     );
+  });
+});
+
+describe("a download being prepared", () => {
+  const downloadFound = {
+    url: "http://server/download",
+    sessionId: null,
+    mediaSource: MEDIA_SOURCE,
+  };
+
+  /** A server answer that stays pending until the test lets it through. */
+  const holdStreamUrl = () => {
+    let answer!: (value: typeof downloadFound) => void;
+    jest.mocked(getDownloadStreamUrl).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    return { answer: (value: typeof downloadFound) => answer(value) };
+  };
+
+  const renderWithDownloadsList = () =>
+    render(
+      <>
+        <DownloadSingleItem item={MOVIE} />
+        <ActiveDownloads />
+      </>,
+    );
+
+  // Confirming showed nothing for seconds: the sheet's dismissal, a refetch of
+  // the item, the stream negotiation and the sidecars all ran before the card.
+  test("shows as soon as the sheet is confirmed", async () => {
+    holdStreamUrl();
+    await renderWithDownloadsList();
+
+    await fireEvent.press(
+      screen.getByText("item_card.download.download_button"),
+    );
+
+    expect(screen.getByText("home.downloads.preparing")).toBeTruthy();
+    expect(mockIconsShown.downloads).toBe(0);
+  });
+
+  test("is no longer shown once the download has started", async () => {
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue(downloadFound);
+    await renderWithDownloadsList();
+
+    await confirmDownload();
+
+    expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("home.downloads.preparing")).toBeNull();
+    expect(screen.getByText("home.downloads.no_active_downloads")).toBeTruthy();
+  });
+
+  test("starts nothing when cancelled while the server answers", async () => {
+    const server = holdStreamUrl();
+    await renderWithDownloadsList();
+    await confirmDownload();
+
+    await fireEvent.press(
+      screen.getByLabelText("home.downloads.cancel_preparing_download"),
+    );
+    await act(async () => {
+      server.answer(downloadFound);
+    });
+
+    expect(mockStartBackgroundDownload).not.toHaveBeenCalled();
+    expect(screen.queryByText("home.downloads.preparing")).toBeNull();
+  });
+
+  test.each([
+    ["the server refuses the stream", () => Promise.reject(new Error("500"))],
+    [
+      "the server sends no media source",
+      () => Promise.resolve({ ...downloadFound, mediaSource: null }),
+    ],
+    [
+      "the server sends no URL",
+      () => Promise.resolve({ ...downloadFound, url: null }),
+    ],
+  ])("names the item that failed when %s", async (_case, answer) => {
+    jest.mocked(getDownloadStreamUrl).mockImplementation(answer as never);
+    await renderWithDownloadsList();
+
+    await confirmDownload();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'home.downloads.toasts.could_not_prepare_download_for_item {"item":"Movie"}',
+    );
+    expect(mockStartBackgroundDownload).not.toHaveBeenCalled();
+    expect(screen.queryByText("home.downloads.preparing")).toBeNull();
   });
 });

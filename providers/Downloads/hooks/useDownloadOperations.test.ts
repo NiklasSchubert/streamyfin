@@ -3,6 +3,7 @@ import type {
   MediaSourceInfo,
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
+import { getDefaultStore } from "jotai";
 import { DOWNLOAD_SPEED_MIN_ELAPSED_MS } from "@/constants/Downloads";
 import {
   DISK_AVAILABLE,
@@ -62,6 +63,10 @@ import {
   getSpeedDataDebug,
   resetAllSpeedData,
 } from "./useDownloadSpeedCalculator";
+import {
+  preparingDownloadsAtom,
+  usePreparingDownloads,
+} from "./usePreparingDownloads";
 
 const SUBTITLE = `${DOCUMENTS}/show_s01e01_subtitle_2.subrip`;
 const TRICKPLAY = `${DOCUMENTS}/show_s01e01_trickplay`;
@@ -419,6 +424,36 @@ describe("cancelDownload", () => {
       expect(mockDownloader.enqueueDownload).toHaveBeenCalledTimes(1);
       expect(getPendingDownload("item-1")).toMatchObject({ taskId: 7 });
       expect(fakeFiles.remaining()).toEqual(SIDECARS);
+    });
+
+    // The item's Preparing card stands in for its card until the sidecars are written, and its
+    // cancel button is this cancel.
+    it("ends the preparation and enqueues nothing when cancelled while the sidecars are written", async () => {
+      getDefaultStore().set(preparingDownloadsAtom, []);
+      const sidecars = hold<ReturnType<typeof writeSidecars>>();
+      mockDownloadAdditionalAssets.mockReturnValueOnce(sidecars.promise);
+      const { result: preparing } = await renderHook(() =>
+        usePreparingDownloads(),
+      );
+      const { operations, setProcesses } = await renderOperations();
+      await act(async () => {
+        preparing.current.startPreparing([item]);
+      });
+
+      const started = operations.startBackgroundDownload(
+        url,
+        item,
+        mediaSource,
+        maxBitrate,
+      );
+      await act(() => operations.cancelDownload("item-1"));
+      sidecars.release(writeSidecars());
+      await act(() => started);
+
+      expect(preparing.current.preparingDownloads).toEqual([]);
+      expect(setProcesses).not.toHaveBeenCalled();
+      expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+      expect(fakeFiles.remaining()).toEqual([]);
     });
   });
 });
