@@ -157,9 +157,10 @@ jobs:
           expected=$(keytool -exportcert -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)
           certs=$("$build_tools/apksigner" verify --print-certs "$signed")
           echo "$certs"
-          signers=$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' <<<"$certs")
-          [ "$signers" = 1 ]
-          grep -q "certificate SHA-256 digest: $expected$" <<<"$certs"
+          # apksigner prefixes signer lines per scheme ("Signer #1", "V3.0 Signer"),
+          # so compare the distinct digests rather than the line format.
+          digests=$(grep -o 'certificate SHA-256 digest: [0-9a-f]*' <<<"$certs" | awk '{print $NF}' | sort -u)
+          [ "$digests" = "$expected" ]
           badging=$("$build_tools/aapt2" dump badging "$signed" | awk 'NR == 1')
           echo "$badging"
           grep -q "versionCode='$VERSION_CODE'" <<<"$badging"
