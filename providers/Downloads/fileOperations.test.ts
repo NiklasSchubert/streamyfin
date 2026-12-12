@@ -177,6 +177,31 @@ describe("deletePendingDownloadFiles", () => {
     expect(fakeFiles.deleted()).toEqual([SUBTITLE_2]);
   });
 
+  // Subtitle names carry the language now; a download made before that wrote its subtitles under
+  // the index alone, and deleting it has to find those too.
+  it("removes a subtitle under its name with and without its language", () => {
+    const withLanguage = `${DOCUMENTS}/show_s01e01_subtitle_2_eng.subrip`;
+    fakeFiles.add(SUBTITLE_2, withLanguage);
+
+    deletePendingDownloadFiles(
+      makeRecord({
+        mediaSource: {
+          MediaStreams: [
+            {
+              Type: "Subtitle",
+              DeliveryMethod: "External",
+              Index: 2,
+              Codec: "subrip",
+              Language: "eng",
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(fakeFiles.deleted()).toEqual([withLanguage, SUBTITLE_2]);
+  });
+
   it("cleans up after a start that failed before the record was saved", () => {
     fakeFiles.add(...SIDECARS);
     const { itemId, item, mediaSource } = makeRecord();

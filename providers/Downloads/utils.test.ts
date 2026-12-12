@@ -4,6 +4,7 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client/models";
 import {
   generateFilename,
+  legacySubtitleFileName,
   liveActivityPosterFileName,
   rebaseOntoAppDirectory,
   rebaseOntoDocuments,
@@ -62,6 +63,12 @@ describe("names of downloads that already exist", () => {
     expect(trickplayDirName(episode)).toBe("the_show__s01e02_trickplay");
   });
 
+  test("keeps the subtitle name of a stream with a language as it was, for the cleanup", () => {
+    expect(
+      legacySubtitleFileName(episode, { ...subtitle, Language: "eng" }),
+    ).toBe("the_show__s01e02_subtitle_2.subrip");
+  });
+
   test("keeps the Live Activity poster name", () => {
     expect(liveActivityPosterFileName(episode)).toBe("item-1.jpg");
     expect(
@@ -69,6 +76,19 @@ describe("names of downloads that already exist", () => {
         Id: "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9",
       }),
     ).toBe("0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9.jpg");
+  });
+});
+
+// Episodes of one season number their subtitles differently (a forced track or not), and a
+// file left under an index-only name was reused for another episode's track of that index.
+describe("the name of a subtitle with a language", () => {
+  test("carries the language beside the index", () => {
+    expect(subtitleFileName(episode, { ...subtitle, Language: "eng" })).toBe(
+      "the_show__s01e02_subtitle_2_eng.subrip",
+    );
+    expect(subtitleFileName(episode, { ...subtitle, Language: "fre" })).toBe(
+      "the_show__s01e02_subtitle_2_fre.subrip",
+    );
   });
 });
 
@@ -107,6 +127,11 @@ describe("names built from values the server chooses", () => {
       "a codec that is a parent directory",
       episode,
       { ...subtitle, Codec: ".." },
+    ],
+    [
+      "a language with a path in it",
+      episode,
+      { ...subtitle, Language: "../../x" },
     ],
     [
       "a stream index that is a path",

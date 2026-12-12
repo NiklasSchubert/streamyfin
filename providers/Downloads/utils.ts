@@ -58,13 +58,35 @@ export function generateFilename(item: BaseItemDto): string {
   return safeNamePart(item.Id);
 }
 
-/** Name, in Documents, of the local copy of an external subtitle stream. */
+/**
+ * Name, in Documents, of the local copy of an external subtitle stream.
+ *
+ * A file already under this name is reused, and episodes whose files number their subtitles
+ * differently share the item part of it, so the language is in the name too: a stream index
+ * alone took another episode's French file for an English track.
+ */
 export function subtitleFileName(
   item: BaseItemDto,
   stream: MediaStream,
 ): string {
-  const extension = safeNamePart(stream.Codec || "srt");
-  return `${generateFilename(item)}${DOWNLOAD_SUBTITLE_INFIX}${safeNamePart(stream.Index)}.${extension}`;
+  const language = stream.Language ? `_${safeNamePart(stream.Language)}` : "";
+  return `${subtitleNameStem(item, stream)}${language}.${subtitleExtension(stream)}`;
+}
+
+/** The name a subtitle had before {@link subtitleFileName} named its language. */
+export function legacySubtitleFileName(
+  item: BaseItemDto,
+  stream: MediaStream,
+): string {
+  return `${subtitleNameStem(item, stream)}.${subtitleExtension(stream)}`;
+}
+
+function subtitleNameStem(item: BaseItemDto, stream: MediaStream): string {
+  return `${generateFilename(item)}${DOWNLOAD_SUBTITLE_INFIX}${safeNamePart(stream.Index)}`;
+}
+
+function subtitleExtension(stream: MediaStream): string {
+  return safeNamePart(stream.Codec || "srt");
 }
 
 /** Name, in Documents, of the folder holding an item's trickplay sheets. */

@@ -6,6 +6,7 @@ import type { DownloadedItem } from "./types";
 import {
   filePathToUri,
   isPlainFileName,
+  legacySubtitleFileName,
   subtitleFileName,
   trickplayDirName,
 } from "./utils";
@@ -36,7 +37,12 @@ function ownedNames(owner: FileOwner): OwnedNames {
         (stream) =>
           stream?.Type === "Subtitle" && stream.DeliveryMethod === "External",
       )
-      .map((stream) => subtitleFileName(owner.item, stream)),
+      .flatMap((stream) => [
+        ...new Set([
+          subtitleFileName(owner.item, stream),
+          legacySubtitleFileName(owner.item, stream),
+        ]),
+      ]),
     trickplay: trickplayDirName(owner.item),
   };
 }
