@@ -229,21 +229,45 @@ describe("a segmented download the app was killed during", () => {
   });
 });
 
-// Unchanged for the progressive download: a force-quit cancels its transfer, and an HTTP
-// download has nothing to resume from.
-it("drops a started original download native no longer has", async () => {
-  const modules = launch();
-  modules.pending.savePendingDownload({
+describe("an original download the app was killed during", () => {
+  const DOWNLOAD_URL = "https://jellyfin.example/Items/item-1/Download";
+  const MP4 = "file:///documents/show_s01e01.mp4";
+  const originalRecord = {
     ...segmentedRecord,
-    inputUrl: "https://jellyfin.example/Items/item-1/Download",
+    inputUrl: DOWNLOAD_URL,
     videoFileName: "show_s01e01.mp4",
     segmented: false,
+  };
+
+  // It was dropped with what it had fetched, and a 300 MB episode started over from the first
+  // byte. Android keeps the partial file, and native asks for the rest of it.
+  it("continues from its partial file", async () => {
+    const modules = launch();
+    modules.pending.savePendingDownload(originalRecord);
+    modules.files.fakeFiles.add(`${MP4}.part`, `${MP4}.part.validator`);
+
+    await reconcile(modules);
+
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledTimes(1);
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledWith(
+      DOWNLOAD_URL,
+      "/documents/show_s01e01.mp4",
+      metadata,
+      undefined,
+    );
+    expect(modules.files.fakeFiles.deleted()).toEqual([]);
   });
 
-  await reconcile(modules);
+  // iOS keeps no partial file in Documents, and a force-quit cancels its transfer.
+  it("is dropped when it left no partial file", async () => {
+    const modules = launch();
+    modules.pending.savePendingDownload(originalRecord);
 
-  expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
-  expect(modules.pending.getPendingDownload("item-1")).toBeUndefined();
+    await reconcile(modules);
+
+    expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+    expect(modules.pending.getPendingDownload("item-1")).toBeUndefined();
+  });
 });
 
 describe("back in the foreground on Android", () => {

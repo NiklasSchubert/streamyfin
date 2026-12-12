@@ -2,7 +2,6 @@ package expo.modules.backgrounddownloader
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Network
 import android.util.Log
 import okhttp3.Call
 import okhttp3.Callback
@@ -16,7 +15,6 @@ import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 
 internal interface SegmentedDownloadListener {
   fun onProgress(bytesCommitted: Long, progress: Double)
@@ -541,45 +539,5 @@ internal class SegmentedFiles(val destinationPath: String) {
   fun deleteAll() {
     part.delete()
     deleteCheckpoint()
-  }
-}
-
-/** Tracks the default network, so a resume waits for one instead of burning retries offline. */
-private class NetworkWatcher(private val connectivity: ConnectivityManager?) {
-  private val current = AtomicReference<Network?>()
-  @Volatile private var registered = false
-
-  private val callback = object : ConnectivityManager.NetworkCallback() {
-    override fun onAvailable(network: Network) {
-      current.set(network)
-    }
-
-    override fun onLost(network: Network) {
-      current.compareAndSet(network, null)
-    }
-  }
-
-  val isAvailable: Boolean
-    get() = !registered || current.get() != null
-
-  fun register() {
-    val manager = connectivity ?: return
-    try {
-      current.set(manager.activeNetwork)
-      manager.registerDefaultNetworkCallback(callback)
-      registered = true
-    } catch (e: RuntimeException) {
-      Log.w("SegmentedDownload", "Network callback unavailable, not waiting for connectivity: ${e.message}")
-    }
-  }
-
-  fun unregister() {
-    if (!registered) return
-    registered = false
-    try {
-      connectivity?.unregisterNetworkCallback(callback)
-    } catch (e: RuntimeException) {
-      Log.w("SegmentedDownload", "Unregistering network callback failed: ${e.message}")
-    }
   }
 }

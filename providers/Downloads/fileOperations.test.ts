@@ -121,11 +121,14 @@ describe("deletePendingDownloadFiles", () => {
   // Android stages the transfer in `<name>.part` (OkHttpDownloadManager.kt). Native removes it
   // on cancel and on error, but a process killed mid-transfer leaves it for this cleanup.
   it("removes the staging file a killed Android transfer left behind", () => {
-    fakeFiles.add(`${VIDEO}.part`);
+    fakeFiles.add(`${VIDEO}.part`, `${VIDEO}.part.validator`);
 
     deletePendingDownloadFiles(makeRecord());
 
-    expect(fakeFiles.deleted()).toEqual([`${VIDEO}.part`]);
+    expect(fakeFiles.deleted()).toEqual([
+      `${VIDEO}.part`,
+      `${VIDEO}.part.validator`,
+    ]);
   });
 
   // A segmented download resumes from its `.part` and checkpoint after a kill. They go through

@@ -23,6 +23,7 @@ import { getDownloadToastId, isPlainFileName } from "../utils";
 import {
   discardSegmentedTransfer,
   enqueueVideoTransfer,
+  hasPartialVideo,
   hasSegmentedCheckpoint,
 } from "../videoTransfer";
 import { startInFlightIds } from "./useDownloadOperations";
@@ -117,6 +118,7 @@ type ReconcileOptions = UseDownloadReconciliationProps & {
  * - never started (`queued`) and native lost it (Android process death) → re-enqueue as a backstop
  * - segmented, started or not → re-enqueue; native continues from the checkpoint when there is one,
  *   so a download interrupted by a kill picks up where its data ends
+ * - an original file that left a partial file (Android) → re-enqueue; native asks for the rest
  * - started but no task and no file → genuinely lost (e.g. force-quit cancels background
  *   transfers); drop the record
  *
@@ -217,11 +219,12 @@ async function reconcile({
       continue;
     }
 
-    if (record.status === "queued" || record.segmented) {
+    const resumes = record.segmented || hasPartialVideo(record);
+    if (record.status === "queued" || resumes) {
       // Backstop: native lost the queued item (Android queue dies with the process; on iOS
       // this only fires if the persisted queue failed to restore).
       console.log(
-        `[RECONCILE] ${record.segmented ? "Resuming" : "Re-enqueueing"}: ${record.item.Name}`,
+        `[RECONCILE] ${resumes ? "Resuming" : "Re-enqueueing"}: ${record.item.Name}`,
       );
       if (await reEnqueue(record, getHeadersForUrl(record.inputUrl, {}))) {
         restored.push(jobFromRecord(record, "queued"));

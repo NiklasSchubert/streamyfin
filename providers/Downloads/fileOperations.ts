@@ -1,5 +1,8 @@
 import { Directory, File, Paths } from "expo-file-system";
-import { DOWNLOAD_PART_FILE_SUFFIX } from "@/constants/Downloads";
+import {
+  DOWNLOAD_PART_FILE_SUFFIX,
+  DOWNLOAD_PART_VALIDATOR_SUFFIX,
+} from "@/constants/Downloads";
 import { getAllDownloadedItems, getDownloadedItemById } from "./database";
 import { getPendingDownloads, type PendingDownload } from "./pendingDownloads";
 import type { DownloadedItem } from "./types";
@@ -179,6 +182,11 @@ export function deletePendingDownloadFiles(download: AbandonedDownload): void {
           File,
           `${names.video}${DOWNLOAD_PART_FILE_SUFFIX}`,
           "Partial video file",
+        );
+        removeFromDocuments(
+          File,
+          `${names.video}${DOWNLOAD_PART_VALIDATOR_SUFFIX}`,
+          "Partial video validator",
         );
       }
     }

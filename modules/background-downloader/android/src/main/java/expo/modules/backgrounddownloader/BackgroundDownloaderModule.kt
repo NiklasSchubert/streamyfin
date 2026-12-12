@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -40,7 +41,9 @@ class BackgroundDownloaderModule : Module() {
   private val context
     get() = requireNotNull(appContext.reactContext)
 
-  private val downloadManager = OkHttpDownloadManager()
+  private val downloadManager = OkHttpDownloadManager {
+    context.getSystemService(ConnectivityManager::class.java)
+  }
 
   private val segmentedEngineLazy = lazy { SegmentedDownloadEngine(context, downloadManager.client) }
   private val segmentedEngine by segmentedEngineLazy
@@ -99,7 +102,8 @@ class BackgroundDownloaderModule : Module() {
 
     OnDestroy {
       Log.d(TAG, "Module destroyed")
-      downloadManager.cancelAllDownloads()
+      // Both keep their partial files: the reloaded app continues them.
+      downloadManager.shutdown()
       if (segmentedEngineLazy.isInitialized()) segmentedEngine.shutdown()
       if (serviceBound) {
         try {
@@ -370,7 +374,7 @@ class BackgroundDownloaderModule : Module() {
     })
   }
 
-  // Called from OkHttp dispatcher threads.
+  // Called from the download threads and OkHttp dispatcher threads.
 
   private fun handleProgress(taskId: Int, bytesWritten: Long, totalBytes: Long, knownProgress: Double? = null) {
     val progress = knownProgress ?: if (totalBytes > 0) {

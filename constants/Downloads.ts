@@ -11,6 +11,10 @@ export const DOWNLOAD_TRICKPLAY_DIR_SUFFIX = "_trickplay";
 // Android stages the transfer in `<destination>.part` and renames it once it is complete
 // (OkHttpDownloadManager.kt). The native side owns the value; this mirrors it.
 export const DOWNLOAD_PART_FILE_SUFFIX = ".part";
+// What identifies the server's version of the file an Android `.part` holds the start of, so the
+// rest can be asked for after a dropped connection or a kill (OkHttpDownloadManager.kt). The
+// native side owns the value; this mirrors it.
+export const DOWNLOAD_PART_VALIDATOR_SUFFIX = ".part.validator";
 // A segmented download's checkpoint, `<destination>.segmented.json`, which its `.part` file is
 // resumed from (SegmentedDownloadEngine.kt). The native side owns the value; this mirrors it.
 export const DOWNLOAD_SEGMENTED_CHECKPOINT_SUFFIX = ".segmented.json";

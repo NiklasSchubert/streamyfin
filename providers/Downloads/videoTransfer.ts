@@ -97,6 +97,16 @@ export function discardSegmentedTransfer(
   }
 }
 
+/**
+ * Whether an original-file download left a partial file to continue from. Only Android stages
+ * one in Documents; native asks for the rest of it, or starts over when it cannot.
+ */
+export function hasPartialVideo(transfer: VideoTransfer): boolean {
+  const name = transfer.videoFileName;
+  if (transfer.segmented || !isPlainFileName(name)) return false;
+  return new File(Paths.document, `${name}${DOWNLOAD_PART_FILE_SUFFIX}`).exists;
+}
+
 /** Whether a segmented download left a partial file and a checkpoint to continue from. */
 export function hasSegmentedCheckpoint(transfer: VideoTransfer): boolean {
   const name = transfer.videoFileName;
