@@ -7,6 +7,7 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { BaseItemKind } from "@jellyfin/sdk/lib/generated-client/models/base-item-kind";
 import { getLibraryApi, getMediaInfoApi } from "@jellyfin/sdk/lib/utils/api";
+import { DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS } from "@/constants/Downloads";
 import { redactCredentials } from "@/utils/redactCredentials";
 import { markExpectedError } from "../../errors";
 import { generateDownloadProfile } from "../../profiles/download";
@@ -118,6 +119,46 @@ interface DownloadUrlResult extends StreamResult {
   /** The URL is an HLS playlist whose segments are fetched one by one. */
   segmented: boolean;
 }
+
+const VIDEO_BITRATE_PARAM = /([?&]VideoBitrate=)(\d+)/i;
+const VIDEO_CODEC_PARAM = /[?&]VideoCodec=([^&]*)/i;
+
+const codecBitrateFactor = (codec: string | null | undefined): number =>
+  DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS[codec?.toLowerCase() ?? ""] ?? 1;
+
+/**
+ * Jellyfin encodes a low-bitrate source at the whole bitrate asked for (it
+ * allows up to 2.5× the source), so a 0.8 Mb/s episode downloaded at 2 Mb/s
+ * came back twice its size. The chosen bitrate is a ceiling: the transcode
+ * asks for no more than the source carries, in the output codec's terms.
+ */
+const capVideoBitrateAtSource = (
+  mediaSource: MediaSourceInfo,
+): MediaSourceInfo => {
+  const transcodingUrl = mediaSource.TranscodingUrl;
+  const video = mediaSource.MediaStreams?.find(
+    (stream) => stream.Type === "Video",
+  );
+  const requested = transcodingUrl?.match(VIDEO_BITRATE_PARAM);
+  if (!transcodingUrl || !requested || !video?.BitRate) return mediaSource;
+
+  const outputCodec = transcodingUrl
+    .match(VIDEO_CODEC_PARAM)?.[1]
+    ?.split(/,|%2C/i)
+    .at(0);
+  const codecRatio =
+    codecBitrateFactor(outputCodec) / codecBitrateFactor(video.Codec);
+  const sourceCeiling = Math.round(video.BitRate * Math.max(1, codecRatio));
+  if (Number(requested[2]) <= sourceCeiling) return mediaSource;
+
+  return {
+    ...mediaSource,
+    TranscodingUrl: transcodingUrl.replace(
+      VIDEO_BITRATE_PARAM,
+      `$1${sourceCeiling}`,
+    ),
+  };
+};
 
 const getDownloadUrl = (
   api: Api,
@@ -369,5 +410,5 @@ export const getDownloadStreamUrl = async ({
     return null;
   }
 
-  return getDownloadUrl(api, mediaSource, sessionId);
+  return getDownloadUrl(api, capVideoBitrateAtSource(mediaSource), sessionId);
 };

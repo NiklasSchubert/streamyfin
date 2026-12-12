@@ -87,5 +87,18 @@ export const DOWNLOAD_COPYABLE_VIDEO_CODECS: readonly string[] = [
   "hevc",
 ];
 
+// Bits a codec needs for the picture H.264 gives at 1, as Jellyfin scales a transcode's bitrate
+// (EncodingHelper.GetVideoBitrateScaleFactor). A transcode into a codec that needs more bits than
+// the source's may go above the source bitrate by that much; never into one that needs fewer.
+export const DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS: Readonly<
+  Record<string, number>
+> = {
+  h264: 1,
+  hevc: 0.6,
+  h265: 0.6,
+  vp9: 0.6,
+  av1: 0.5,
+};
+
 // Storage key of whether the hint about the download button's long press was shown.
 export const DOWNLOAD_OPTIONS_HINT_SHOWN_KEY = "downloadOptionsHintShown";

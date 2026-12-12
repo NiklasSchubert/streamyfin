@@ -361,6 +361,76 @@ describe("getDownloadStreamUrl", () => {
     });
   });
 
+  // A 0.84 Mb/s H.264 episode downloaded at 2 Mb/s came back as 1.78 Mb/s
+  // HEVC: Jellyfin fills the bitrate asked for, whatever the source carries.
+  describe("the transcode's video bitrate", () => {
+    const transcodedVideoBitrate = async (
+      video: { Codec: string; BitRate?: number },
+      query: string,
+    ) => {
+      const api = makeApi();
+      api.mock
+        .onPost("https://jellyfin.example.com/Items/item-1/PlaybackInfo")
+        .reply(200, {
+          PlaySessionId: "session-1",
+          MediaSources: [
+            {
+              Id: "media-1",
+              MediaStreams: [{ Type: "Video", ...video }],
+              TranscodingUrl: `/videos/media-1/master.m3u8?${query}`,
+              TranscodingSubProtocol: "hls",
+            },
+          ],
+        });
+      const result = await getDownloadStreamUrl({
+        api,
+        item: { Id: "item-1", Type: "Episode" },
+        userId: "user-1",
+        mediaSourceId: "media-1",
+        maxStreamingBitrate: 2_000_000,
+      });
+      const url = new URL(result!.url!);
+      return {
+        url: url.searchParams.get("VideoBitrate"),
+        mediaSource: new URLSearchParams(
+          result!.mediaSource!.TranscodingUrl!.split("?")[1],
+        ).get("VideoBitrate"),
+      };
+    };
+
+    it.each([
+      {
+        case: "is lowered to a smaller source's",
+        video: { Codec: "h264", BitRate: 842_432 },
+        query: "VideoCodec=hevc&VideoBitrate=1780770",
+        expected: "842432",
+      },
+      {
+        case: "may exceed the source's by what a less efficient output codec needs",
+        video: { Codec: "hevc", BitRate: 600_000 },
+        query: "VideoCodec=h264,hevc&VideoBitrate=1780770",
+        expected: "1000000",
+      },
+      {
+        case: "stays as asked when the source carries more",
+        video: { Codec: "h264", BitRate: 5_000_000 },
+        query: "VideoCodec=hevc&VideoBitrate=1780770",
+        expected: "1780770",
+      },
+      {
+        case: "stays as asked when the source's bitrate is unknown",
+        video: { Codec: "h264" },
+        query: "VideoCodec=hevc&VideoBitrate=1780770",
+        expected: "1780770",
+      },
+    ])("$case", async ({ video, query, expected }) => {
+      expect(await transcodedVideoBitrate(video, query)).toEqual({
+        url: expected,
+        mediaSource: expected,
+      });
+    });
+  });
+
   describe("whether the download is fetched segment by segment", () => {
     const segmentedFor = async (mediaSource: Record<string, unknown>) => {
       const api = makeApi();
