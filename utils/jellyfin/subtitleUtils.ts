@@ -590,14 +590,18 @@ export const resolveSubtitleTrack = (params: {
     // 2) Fallback: externals are appended in MediaStreams order → ordinal among
     //    *loadable* externals (those actually added to the player) stays in lockstep
     //    with the player's external list, skipping ones with no DeliveryUrl (#1763).
+    //    Only while both lists are as long: a sidecar the player failed to load (a
+    //    download kept the server URL of a subtitle it never fetched) shifts every
+    //    later ordinal, and the pick lands on the neighbouring language.
     const externalStreams = subtitleStreams.filter(isExternalSubtitle);
     const loadableExternals = getExpectedExternalUrl
       ? externalStreams.filter((s) => getExpectedExternalUrl(s))
       : externalStreams;
+    const inLockstep = loadableExternals.length === playerExternals.length;
     const ordinal = loadableExternals.findIndex(
       (s) => s.Index === jellyfinSubtitleIndex,
     );
-    if (ordinal >= 0 && ordinal < playerExternals.length) {
+    if (inLockstep && ordinal >= 0) {
       return { kind: "select", trackId: playerExternals[ordinal].id };
     }
     return { kind: "notFound" };

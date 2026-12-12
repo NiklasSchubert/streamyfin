@@ -180,6 +180,37 @@ describe("resolveSubtitleTrack — external without DeliveryUrl (#1763 CodeRabbi
   });
 });
 
+// A download kept the server URL of an English subtitle it never fetched. Offline the player
+// could not load it, and the ordinal fallback picked the next sidecar, another language.
+describe("resolveSubtitleTrack — an external the player failed to load", () => {
+  const streams = [
+    ext(5, { Language: "fre", DeliveryUrl: "file:///d/5.ass" }),
+    ext(6, {
+      Language: "eng",
+      DeliveryUrl: "/Videos/x/x/Subtitles/6/0/Stream.ass",
+    }),
+    ext(7, { Language: "ara", DeliveryUrl: "file:///d/7.ass" }),
+  ];
+  const player = [
+    track({ id: 1, external: true, externalFilename: "file:///d/5.ass" }),
+    track({ id: 2, external: true, externalFilename: "file:///d/7.ass" }),
+  ];
+  const asLoaded = (s: MediaStream) => s.DeliveryUrl ?? undefined;
+
+  test("is not found, rather than the next sidecar's language", () => {
+    expect(resolve(streams, 6, player, asLoaded)).toEqual({
+      kind: "notFound",
+    });
+  });
+
+  test("leaves the sidecars that did load found by name", () => {
+    expect(resolve(streams, 7, player, asLoaded)).toEqual({
+      kind: "select",
+      trackId: 2,
+    });
+  });
+});
+
 describe("resolveSubtitleTrack — embedded matching", () => {
   test("unique language match wins even when player order differs (not positional)", () => {
     const streams = [emb(0, { Language: "eng" }), emb(1, { Language: "jpn" })];
