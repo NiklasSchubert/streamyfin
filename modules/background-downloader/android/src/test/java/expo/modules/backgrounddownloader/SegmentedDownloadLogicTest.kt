@@ -318,6 +318,54 @@ class SegmentedDownloadLogicTest {
     assertFalse(resumed.reconnected)
   }
 
+  /** A steady run whose last segment was `segmentBytes` long and covered three seconds. */
+  private fun steadyAt(
+    covered90k: Long,
+    segmentBytes: Long = 750_000,
+    mode: SegmentMode = SegmentMode.TRANSCODE
+  ): SegmentedCheckpoint {
+    val threeSeconds = 270_000L
+    val previous = CommittedSegment(99, 50_000_000 - segmentBytes, lastPtsCovering(covered90k - threeSeconds), frame, emptyMap())
+    val last = CommittedSegment(100, 50_000_000, lastPtsCovering(covered90k), frame, emptyMap())
+    return stateAt(covered90k = covered90k, mode = mode).copy(recentCheckpoints = listOf(previous, last))
+  }
+
+  // One segment at a time waited a round trip before each one: 1.1 MB/s from Japan on a line
+  // that carried 6 MB/s in one response.
+  @Test
+  fun keepsFourTranscodeSegmentsInFlightOnceARunIsSteady() {
+    assertEquals(4, logic.prefetchWidth(steadyAt(covered90k = 9_000_000)))
+  }
+
+  // Copy segments are 6 s or longer: four ahead would come close to the 24 s at which Jellyfin
+  // takes a request for a seek and starts the encode again, a join of its own.
+  @Test
+  fun keepsTwoStreamCopySegmentsInFlight() {
+    assertEquals(2, logic.prefetchWidth(steadyAt(covered90k = 9_000_000, mode = SegmentMode.COPY)))
+  }
+
+  @Test
+  fun asksForTheFirstSegmentOfARunAlone() {
+    val runStart = steadyAt(covered90k = 9_000_000).copy(awaitingRunStart = true)
+    val fresh = logic.initial("t", "dev", runtimeTicks, SegmentMode.TRANSCODE, "s")
+
+    assertEquals(1, logic.prefetchWidth(runStart))
+    assertEquals(1, logic.prefetchWidth(fresh))
+  }
+
+  @Test
+  fun holdsNoMoreThan32MegabytesOfSegmentsAhead() {
+    assertEquals(3, logic.prefetchWidth(steadyAt(covered90k = 9_000_000, segmentBytes = 10_000_000)))
+    assertEquals(1, logic.prefetchWidth(steadyAt(covered90k = 9_000_000, segmentBytes = 40_000_000)))
+  }
+
+  // A request past the last segment makes Jellyfin start an encode at its runtime clamp.
+  @Test
+  fun asksForNoMoreSegmentsThanTheRuntimeHasLeft() {
+    assertEquals(2, logic.prefetchWidth(steadyAt(covered90k = runtime90k - 400_000)))
+    assertEquals(1, logic.prefetchWidth(steadyAt(covered90k = runtime90k - 100_000)))
+  }
+
   @Test
   fun failsLoudlyAfterThreeRejectsAtTheSameDataEnd() {
     var cp = stateAt(covered90k = 9_000_000)

@@ -115,6 +115,16 @@ internal object SegmentedDownloadLogic {
   const val COPY_FORMULA_ON_TRANSCODE_TOLERANCE_90K = 9_000L
   const val RESTARTED_RUN_PTS_OFFSET_90K = 900_000L
 
+  /**
+   * Segments in flight at once, the head included. Jellyfin restarts the encode for a request
+   * more than 24 s of media ahead of it, taking it for a seek: 4 transcode segments of 3 s ask at
+   * most 9 s ahead, 2 stream-copy segments of 6 s or more one segment ahead.
+   */
+  const val PREFETCH_SEGMENTS_TRANSCODE = 4
+  const val PREFETCH_SEGMENTS_COPY = 2
+  /** Bodies of segments ahead are held in memory until their turn; a high-bitrate source gets fewer. */
+  const val PREFETCH_MAX_BYTES = 32L * 1024 * 1024
+
   private const val RETRY_DELAY_BASE_MS = 1_000L
   private const val RETRY_DELAY_MAX_MS = 60_000L
   private const val RETRY_DELAY_MAX_DOUBLINGS = 6
@@ -343,6 +353,36 @@ internal object SegmentedDownloadLogic {
       )
     )
   }
+
+  /**
+   * How many segments to have in flight. One while a run has not shown where it starts: its first
+   * segment's restart time decides that, and nothing may be asked ahead of it. Near the end no
+   * more than the segments left, so requests past the last one do not start encodes at the
+   * runtime clamp.
+   */
+  fun prefetchWidth(cp: SegmentedCheckpoint): Int {
+    val isSteady = !cp.awaitingRunStart && cp.lastVideoPts90k != null
+    if (!isSteady) return 1
+    val bySegments = when (cp.mode) {
+      SegmentMode.TRANSCODE -> PREFETCH_SEGMENTS_TRANSCODE
+      SegmentMode.COPY -> PREFETCH_SEGMENTS_COPY
+    }
+    val last = cp.recentCheckpoints.lastOrNull()
+    val previous = cp.recentCheckpoints.getOrNull(cp.recentCheckpoints.size - 2)
+    if (last == null || previous == null) return bySegments
+
+    val segmentBytes = last.bytesCommitted - previous.bytesCommitted
+    val segmentDuration90k = ptsDelta(last.lastVideoPts90k, previous.lastVideoPts90k)
+    val byBytes = if (segmentBytes > 0) PREFETCH_MAX_BYTES / segmentBytes else bySegments.toLong()
+    val segmentsLeft = if (segmentDuration90k > 0) {
+      ceilDiv(remainingRuntime90k(cp), segmentDuration90k)
+    } else {
+      bySegments.toLong()
+    }
+    return minOf(bySegments.toLong(), byBytes, segmentsLeft).coerceAtLeast(1).toInt()
+  }
+
+  private fun ceilDiv(dividend: Long, divisor: Long): Long = -Math.floorDiv(-dividend, divisor)
 
   fun connectionLossCause(consecutiveLosses: Int): ResumeCause =
     if (consecutiveLosses <= MAX_SAME_SESSION_RECONNECTS) ResumeCause.RECONNECT else ResumeCause.CONNECTION

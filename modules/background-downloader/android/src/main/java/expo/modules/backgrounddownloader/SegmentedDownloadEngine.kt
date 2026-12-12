@@ -5,13 +5,16 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -24,8 +27,9 @@ internal interface SegmentedDownloadListener {
 /**
  * Downloads a Jellyfin HLS transcode segment by segment into one growing .ts file and resumes
  * it from the last committed segment. The decisions live in [SegmentedDownloadLogic]; this
- * class only does the I/O. One thread per job, blocking calls on the shared client so the
- * connection is kept alive between segments.
+ * class only does the I/O. One thread per job commits the segments in order, while the next ones
+ * are already asked for on the shared client ([SegmentWindow]), whose connection is kept alive
+ * and carries them side by side.
  */
 internal class SegmentedDownloadEngine(context: Context, private val client: OkHttpClient) {
   companion object {
@@ -121,6 +125,12 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     class ConnectionLost(val cause: IOException) : Fetch()
   }
 
+  private class PendingSegment(override val request: SegmentRequest, val call: Call) : SegmentFetch {
+    val result = CompletableFuture<Fetch>()
+
+    override fun cancel() = call.cancel()
+  }
+
   private inner class SegmentedJob(
     private val taskId: Int,
     private val masterUrl: String,
@@ -130,7 +140,9 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     private val listener: SegmentedDownloadListener
   ) : Runnable {
     private val lifecycle = JobLifecycle()
-    private val currentCall = AtomicReference<Call?>()
+    private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    /** Segments asked for, in order; dropped by every resume, which decides again what to ask. */
+    private val window = SegmentWindow(::send)
     private val network = NetworkWatcher(connectivity)
     /** Last checkpoint written, for the encodes to stop when the job ends early. */
     @Volatile private var checkpoint: SegmentedCheckpoint? = null
@@ -138,7 +150,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     /** @return false when the job has already ended and left its files for the caller */
     fun stop(discard: Boolean): Boolean {
       if (!lifecycle.requestStop(discard)) return false
-      currentCall.get()?.cancel()
+      activeCalls.forEach { it.cancel() }
       return true
     }
 
@@ -182,6 +194,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     }
 
     private fun release() {
+      window.clear()
       lifecycle.end()
       jobs.remove(taskId, this)
       activeDestinations.remove(files.destinationPath, this)
@@ -218,9 +231,9 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
         ensureRunning()
         if (SegmentedDownloadLogic.isComplete(cp)) return finish(cp)
 
-        val request = SegmentedDownloadLogic.nextRequest(cp)
-        val url = HlsPlaylist.segmentUrl(cp.segmentUrlTemplate, request.index, cp.sessionId, request.runtimeTicks)
-        when (val fetched = fetch(url)) {
+        val pending = window.head(SegmentedDownloadLogic.nextRequest(cp), SegmentedDownloadLogic.prefetchWidth(cp))
+        val request = pending.request
+        when (val fetched = await(pending)) {
           is Fetch.Body -> {
             connectionFailures = 0
             serverErrors = 0
@@ -230,7 +243,10 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
               continue
             }
             when (val verdict = SegmentedDownloadLogic.evaluate(cp, timing, request)) {
-              is SegmentVerdict.Accept -> cp = commit(cp, fetched.bytes, timing, verdict.shift90k)
+              is SegmentVerdict.Accept -> {
+                cp = commit(cp, fetched.bytes, timing, verdict.shift90k)
+                window.advance()
+              }
               is SegmentVerdict.Complete -> return finish(cp)
               is SegmentVerdict.SwitchMode -> {
                 Log.i(TAG, "Switching to ${verdict.mode.id}: ${verdict.reason}")
@@ -322,21 +338,59 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     }
 
     private fun fetch(url: String): Fetch {
-      val call = client.newCall(requestBuilder(url, headers).build())
-      currentCall.set(call)
-      if (lifecycle.stopRequested) call.cancel()
+      val call = newCall(url)
       return try {
-        call.execute().use { response ->
-          if (!response.isSuccessful) return Fetch.HttpError(response.code)
-          val body = response.body ?: return Fetch.ConnectionLost(IOException("Response without body"))
-          Fetch.Body(body.bytes())
-        }
+        call.execute().use(::fetchOf)
       } catch (e: IOException) {
         ensureRunning()
         Fetch.ConnectionLost(e)
       } finally {
-        currentCall.set(null)
+        activeCalls.remove(call)
       }
+    }
+
+    /** A call a stop cancels, the stop that came before it included. */
+    private fun newCall(url: String): Call {
+      val call = client.newCall(requestBuilder(url, headers).build())
+      activeCalls.add(call)
+      if (lifecycle.stopRequested) call.cancel()
+      return call
+    }
+
+    /** Sends a segment request without waiting for it, with the session of the current checkpoint. */
+    private fun send(request: SegmentRequest): PendingSegment {
+      val cp = checkNotNull(checkpoint) { "A segment was asked for before the download opened" }
+      val url = HlsPlaylist.segmentUrl(cp.segmentUrlTemplate, request.index, cp.sessionId, request.runtimeTicks)
+      val pending = PendingSegment(request, newCall(url))
+      pending.call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          activeCalls.remove(call)
+          pending.result.complete(Fetch.ConnectionLost(e))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          val fetched = try {
+            response.use(::fetchOf)
+          } catch (e: IOException) {
+            Fetch.ConnectionLost(e)
+          }
+          activeCalls.remove(call)
+          pending.result.complete(fetched)
+        }
+      })
+      return pending
+    }
+
+    private fun await(pending: PendingSegment): Fetch {
+      val fetched = pending.result.get()
+      ensureRunning()
+      return fetched
+    }
+
+    private fun fetchOf(response: Response): Fetch {
+      if (!response.isSuccessful) return Fetch.HttpError(response.code)
+      val body = response.body ?: return Fetch.ConnectionLost(IOException("Response without body"))
+      return Fetch.Body(body.bytes())
     }
 
     private fun measure(segment: ByteArray): SegmentTiming? =
@@ -372,6 +426,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
 
     /** Resume from section 5. Network waits happen here, so a drop costs no reject. */
     private fun resume(cp: SegmentedCheckpoint, cause: ResumeCause, delayMs: Long = 0): SegmentedCheckpoint {
+      window.clear()
       val next = when (val outcome = SegmentedDownloadLogic.resume(cp, cause, newSessionId())) {
         is ResumeOutcome.Fail -> throw Failure(outcome.message)
         is ResumeOutcome.Continue -> outcome.checkpoint
@@ -384,6 +439,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     }
 
     private fun finish(cp: SegmentedCheckpoint) {
+      window.clear()
       val left = stopEncodes(withCurrentSession(cp), headers).sessionsToStop
       if (left.isNotEmpty()) Log.w(TAG, "${left.size} encodes could not be stopped, the server's cleanup removes them")
       if (!files.moveIntoPlace()) throw Failure("Failed to move completed file into place")
