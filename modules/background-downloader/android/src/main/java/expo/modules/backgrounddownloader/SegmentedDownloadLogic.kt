@@ -49,7 +49,12 @@ internal data class SegmentedCheckpoint(
   /** The next segment is the first of a run this client started. */
   val awaitingRunStart: Boolean,
   /** In copy mode, ask with the transcode formula once after a run started on the wrong keyframe. */
-  val plainFormulaNext: Boolean
+  val plainFormulaNext: Boolean,
+  /**
+   * The session was kept over a lost connection: the next segment either continues the run as it
+   * was, or is the first of one the server started anew for the session.
+   */
+  val reconnected: Boolean = false
 )
 
 internal data class SegmentRequest(
@@ -65,7 +70,11 @@ internal sealed class SegmentVerdict {
   data class Reject(val reason: String) : SegmentVerdict()
 }
 
-internal enum class ResumeCause { CONNECTION, REJECTED, MODE_SWITCH, RELAUNCH }
+/**
+ * Why a download resumes. RECONNECT keeps the session, so the server's run goes on without a
+ * join; every other cause starts a new run.
+ */
+internal enum class ResumeCause { RECONNECT, CONNECTION, REJECTED, MODE_SWITCH, RELAUNCH }
 
 internal sealed class ResumeOutcome {
   data class Continue(val checkpoint: SegmentedCheckpoint) : ResumeOutcome()
@@ -86,6 +95,11 @@ internal object SegmentedDownloadLogic {
   const val RESTART_CLAMP_MARGIN_90K = 495_000L
   const val MAX_REJECTS_AT_POSITION = 3
   const val MAX_SERVER_ERRORS_AT_POSITION = 10
+  /**
+   * Lost connections in a row that ask the same session again before a new run is started. Each
+   * new run is a join, with its few frames of doubled or missing audio, and costs a new encode.
+   */
+  const val MAX_SAME_SESSION_RECONNECTS = 3
   const val RECENT_CHECKPOINT_COUNT = 8
 
   const val TRANSCODE_RESTART_FRAME_FRACTION = 0.75
@@ -177,7 +191,7 @@ internal object SegmentedDownloadLogic {
   fun evaluate(cp: SegmentedCheckpoint, timing: SegmentTiming, request: SegmentRequest): SegmentVerdict {
     val last = cp.lastVideoPts90k ?: return SegmentVerdict.Accept(0)
     val expectedFirst = last + cp.frameDur90k
-    if (!cp.awaitingRunStart) {
+    if (!cp.awaitingRunStart || continuesKeptRun(cp, timing)) {
       val gap = ptsDelta(timing.firstVideoPts90k + cp.runShift90k, expectedFirst)
       if (isWithinHalfFrame(gap, cp.frameDur90k)) return SegmentVerdict.Accept(cp.runShift90k)
       return rejectUnlessEnded(cp, timing, "segment starts ${gap} (90 kHz) off the data end")
@@ -220,6 +234,21 @@ internal object SegmentedDownloadLogic {
     return null
   }
 
+  /**
+   * After a reconnect, a segment that follows the data end at the current shift is the run going
+   * on: the server kept the session's encode, and its segments are joined like any others.
+   */
+  private fun continuesKeptRun(cp: SegmentedCheckpoint, timing: SegmentTiming): Boolean {
+    val last = cp.lastVideoPts90k ?: return false
+    if (!cp.reconnected) return false
+    val gap = ptsDelta(timing.firstVideoPts90k + cp.runShift90k, last + cp.frameDur90k)
+    return isWithinHalfFrame(gap, cp.frameDur90k)
+  }
+
+  /** The segment is the first of a run started after the data end, not the kept run going on. */
+  fun startsRestartedRun(cp: SegmentedCheckpoint, timing: SegmentTiming): Boolean =
+    cp.awaitingRunStart && cp.lastVideoPts90k != null && !continuesKeptRun(cp, timing)
+
   private fun rejectUnlessEnded(cp: SegmentedCheckpoint, timing: SegmentTiming, reason: String): SegmentVerdict =
     if (isEndOfStream(cp, timing)) SegmentVerdict.Complete else SegmentVerdict.Reject(reason)
 
@@ -257,7 +286,7 @@ internal object SegmentedDownloadLogic {
     bytesCommitted: Long,
     lastCcByPid: Map<Int, Int>
   ): SegmentedCheckpoint {
-    val isRestartedRun = cp.awaitingRunStart && cp.lastVideoPts90k != null
+    val isRestartedRun = startsRestartedRun(cp, timing)
     val lastVideo = wrapPts(timing.lastVideoPts90k + shift90k)
     val frameDur = if (timing.frameDur90k > 0) timing.frameDur90k else cp.frameDur90k
     val committed = CommittedSegment(cp.nextIndex + 1, bytesCommitted, lastVideo, frameDur, lastCcByPid)
@@ -277,7 +306,8 @@ internal object SegmentedDownloadLogic {
       rejectDataEnd90k = if (movedPastRejects) null else rejectEnd,
       awaitingRunStart = false,
       modeConfirmed = cp.modeConfirmed || isRestartedRun,
-      plainFormulaNext = false
+      plainFormulaNext = false,
+      reconnected = false
     )
   }
 
@@ -300,14 +330,22 @@ internal object SegmentedDownloadLogic {
       )
     }
     val rolledBack = rollBackFromRuntimeClamp(counted)
+    val awaitingRunStart = rolledBack.lastVideoPts90k != null
+    if (cause == ResumeCause.RECONNECT) {
+      return ResumeOutcome.Continue(rolledBack.copy(awaitingRunStart = awaitingRunStart, reconnected = true))
+    }
     return ResumeOutcome.Continue(
       rolledBack.copy(
         sessionId = newSessionId,
         sessionsToStop = (rolledBack.sessionsToStop + rolledBack.sessionId).distinct(),
-        awaitingRunStart = rolledBack.lastVideoPts90k != null
+        awaitingRunStart = awaitingRunStart,
+        reconnected = false
       )
     )
   }
+
+  fun connectionLossCause(consecutiveLosses: Int): ResumeCause =
+    if (consecutiveLosses <= MAX_SAME_SESSION_RECONNECTS) ResumeCause.RECONNECT else ResumeCause.CONNECTION
 
   fun retryDelayMs(consecutiveFailures: Int): Long {
     val doublings = (consecutiveFailures - 1).coerceIn(0, RETRY_DELAY_MAX_DOUBLINGS)
@@ -372,6 +410,7 @@ internal object SegmentedDownloadLogic {
       .putNullable("rejectDataEnd90k", cp.rejectDataEnd90k)
       .put("awaitingRunStart", cp.awaitingRunStart)
       .put("plainFormulaNext", cp.plainFormulaNext)
+      .put("reconnected", cp.reconnected)
       .toString()
 
   /** @throws org.json.JSONException on a malformed or foreign checkpoint */
@@ -401,7 +440,9 @@ internal object SegmentedDownloadLogic {
       rejectsAtPosition = json.getInt("rejectsAtPosition"),
       rejectDataEnd90k = json.longOrNull("rejectDataEnd90k"),
       awaitingRunStart = json.getBoolean("awaitingRunStart"),
-      plainFormulaNext = json.getBoolean("plainFormulaNext")
+      plainFormulaNext = json.getBoolean("plainFormulaNext"),
+      // A checkpoint written before reconnects kept the session has no such field.
+      reconnected = json.optBoolean("reconnected", false)
     )
   }
 

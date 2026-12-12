@@ -254,6 +254,70 @@ class SegmentedDownloadLogicTest {
     assertEquals(0, resumed.rejectsAtPosition)
   }
 
+  // Every lost connection started a new run: on airport Wi-Fi each drop was another join, with
+  // its doubled or missing audio, and another encode on the server.
+  @Test
+  fun keepsTheSessionOverAReconnect() {
+    val cp = stateAt(covered90k = 9_000_000).copy(sessionsToStop = listOf("session-0"))
+
+    val resumed = (logic.resume(cp, ResumeCause.RECONNECT, "session-2") as ResumeOutcome.Continue).checkpoint
+
+    assertEquals("session-1", resumed.sessionId)
+    assertEquals(listOf("session-0"), resumed.sessionsToStop)
+    assertTrue(resumed.awaitingRunStart)
+    assertTrue(resumed.reconnected)
+  }
+
+  @Test
+  fun asksTheSameSessionAgainForTheFirstLostConnectionsOnly() {
+    assertEquals(
+      listOf(ResumeCause.RECONNECT, ResumeCause.RECONNECT, ResumeCause.RECONNECT, ResumeCause.CONNECTION),
+      (1..4).map(logic::connectionLossCause)
+    )
+  }
+
+  // The first run's shift is 0 and the first resume's was 3840: judged as a run start, the run
+  // going on would differ from the first resume and be rejected.
+  @Test
+  fun joinsTheKeptRunGoingOnWithoutTakingItForANewOne() {
+    val cp = stateAt(covered90k = 9_000_000, awaitingRunStart = true, resumeShift90k = 3_840, modeConfirmed = false)
+      .copy(reconnected = true)
+    val goingOn = segmentStartingAt(cp.lastVideoPts90k!! + frame)
+
+    val verdict = logic.evaluate(cp, goingOn, transcodeRequest)
+    val next = logic.accept(cp, goingOn, 0, 51_000_000, cp.lastCcByPid)
+
+    assertEquals(SegmentVerdict.Accept(0), verdict)
+    assertEquals(3_840L, next.resumeShift90k)
+    assertFalse(next.modeConfirmed)
+    assertFalse(next.reconnected)
+    assertFalse(next.awaitingRunStart)
+  }
+
+  @Test
+  fun takesARunTheServerStartedAnewForTheKeptSessionAsARunStart() {
+    val cp = stateAt(covered90k = 9_000_000, awaitingRunStart = true, modeConfirmed = false)
+      .copy(reconnected = true)
+    val restarted = segmentStartingAt(cp.lastVideoPts90k!! + frame - 3_840)
+
+    val verdict = logic.evaluate(cp, restarted, transcodeRequest)
+    val next = logic.accept(cp, restarted, 3_840, 51_000_000, cp.lastCcByPid)
+
+    assertEquals(SegmentVerdict.Accept(3_840), verdict)
+    assertEquals(3_840L, next.resumeShift90k)
+    assertTrue(next.modeConfirmed)
+  }
+
+  @Test
+  fun startsANewRunAfterARejectThatFollowedAReconnect() {
+    val cp = stateAt(covered90k = 9_000_000, awaitingRunStart = true).copy(reconnected = true)
+
+    val resumed = (logic.resume(cp, ResumeCause.REJECTED, "session-2") as ResumeOutcome.Continue).checkpoint
+
+    assertEquals("session-2", resumed.sessionId)
+    assertFalse(resumed.reconnected)
+  }
+
   @Test
   fun failsLoudlyAfterThreeRejectsAtTheSameDataEnd() {
     var cp = stateAt(covered90k = 9_000_000)
@@ -393,10 +457,20 @@ class SegmentedDownloadLogicTest {
         rejectsAtPosition = 2,
         rejectDataEnd90k = 123,
         plainFormulaNext = true,
-        awaitingRunStart = true
+        awaitingRunStart = true,
+        reconnected = true
       )
 
     assertEquals(cp, logic.fromJson(logic.toJson(cp)))
+  }
+
+  // A download interrupted before an app update resumes from the checkpoint the old version wrote.
+  @Test
+  fun readsACheckpointWrittenBeforeReconnectsKeptTheSession() {
+    val cp = stateAt(covered90k = 9_000_000)
+    val written = org.json.JSONObject(logic.toJson(cp)).apply { remove("reconnected") }.toString()
+
+    assertEquals(cp, logic.fromJson(written))
   }
 
   @Test

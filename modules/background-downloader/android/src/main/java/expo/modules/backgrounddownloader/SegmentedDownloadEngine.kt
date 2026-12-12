@@ -259,7 +259,8 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
           is Fetch.ConnectionLost -> {
             connectionFailures++
             Log.w(TAG, "Segment ${request.index} lost: ${redactCredentials(fetched.cause.toString())}")
-            cp = resume(cp, ResumeCause.CONNECTION, SegmentedDownloadLogic.retryDelayMs(connectionFailures))
+            val cause = SegmentedDownloadLogic.connectionLossCause(connectionFailures)
+            cp = resume(cp, cause, SegmentedDownloadLogic.retryDelayMs(connectionFailures))
           }
         }
       }
@@ -360,7 +361,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
       val bytesCommitted = cp.bytesCommitted + segment.size
       val next = save(SegmentedDownloadLogic.accept(cp, timing, shift90k, bytesCommitted, lastCcByPid.toMap()))
       val refOffset = next.refOffset90k
-      val startedRestartedRun = cp.awaitingRunStart && cp.lastVideoPts90k != null
+      val startedRestartedRun = SegmentedDownloadLogic.startsRestartedRun(cp, timing)
       if (startedRestartedRun && refOffset != null) {
         val diagnostic = SegmentedDownloadLogic.offsetDiagnostic90k(refOffset, shift90k)
         Log.i(TAG, "Run joined at segment ${cp.nextIndex}: shift=$shift90k, refOffset-900000-shift=$diagnostic")
