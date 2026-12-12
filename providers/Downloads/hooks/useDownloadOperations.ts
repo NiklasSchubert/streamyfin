@@ -3,6 +3,7 @@ import type {
   MediaSourceInfo,
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { File, Paths } from "expo-file-system";
+import type { TFunction } from "i18next";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner-native";
@@ -14,7 +15,10 @@ import useDownloadHelper from "@/utils/download";
 import { estimateDownloadActivitySize } from "@/utils/downloadSize";
 import { logAndCaptureError } from "@/utils/log";
 import { redactCredentials } from "@/utils/redactCredentials";
-import { downloadAdditionalAssets } from "../additionalDownloads";
+import {
+  downloadAdditionalAssets,
+  RequiredSubtitleUnavailableError,
+} from "../additionalDownloads";
 import {
   clearAllDownloadedItems,
   getAllDownloadedItems,
@@ -65,6 +69,19 @@ type StartInFlight = {
   mediaSource: MediaSourceInfo;
 };
 const startsInFlight = new Map<string, StartInFlight>();
+
+function startFailureDescription(
+  error: unknown,
+  item: BaseItemDto,
+  t: TFunction,
+): string {
+  if (error instanceof RequiredSubtitleUnavailableError) {
+    return t("home.downloads.toasts.subtitle_unavailable_for_item", {
+      item: item.Name,
+    });
+  }
+  return error instanceof Error ? error.message : "Unknown error";
+}
 
 /** Items whose start has not finished handing the download to native yet. */
 export function startInFlightIds(): ReadonlySet<string> {
@@ -140,6 +157,8 @@ export function useDownloadOperations({
           api,
           saveImageFn: saveImage,
           saveSeriesImageFn: saveSeriesPrimaryImage,
+          requiredSubtitleIndex: subtitleStreamIndex,
+          isCancelled: () => start.cancelled,
         });
 
         // Ensure URL is absolute (not relative) before storing
@@ -339,7 +358,7 @@ export function useDownloadOperations({
           );
         }
         toast.error(t("home.downloads.toasts.failed_to_start_download"), {
-          description: error instanceof Error ? error.message : "Unknown error",
+          description: startFailureDescription(error, item, t),
         });
         throw error;
       } finally {

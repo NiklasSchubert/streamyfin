@@ -15,6 +15,13 @@ export const DOWNLOAD_PART_FILE_SUFFIX = ".part";
 // resumed from (SegmentedDownloadEngine.kt). The native side owns the value; this mirrors it.
 export const DOWNLOAD_SEGMENTED_CHECKPOINT_SUFFIX = ".segmented.json";
 
+// Waits before each new try of a subtitle download. Jellyfin extracts every subtitle of a file on
+// the first request, which took up to two minutes for a large remux while a request gives up after
+// ten seconds; the tries cover nearly three minutes before a download is given up.
+export const DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS: readonly number[] = [
+  5_000, 15_000, 30_000, 60_000,
+];
+
 // A failed download's toast says why and what to do in two or three lines, more than the four
 // seconds the Toaster gives a toast leave time to read.
 export const DOWNLOAD_FAILURE_TOAST_DURATION_MS = 8000;

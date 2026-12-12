@@ -2,12 +2,15 @@ import type { Api } from "@jellyfin/sdk";
 import type {
   BaseItemDto,
   MediaSourceInfo,
+  MediaStream,
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { Directory, File, Paths } from "expo-file-system";
+import { DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS } from "@/constants/Downloads";
 import {
   getJellyfinHeadersForUrl,
   optionsWithOptionalHeaders,
 } from "@/utils/customHeaders";
+import { markExpectedError } from "@/utils/errors";
 import { getItemImage } from "@/utils/getItemImage";
 import { getAuthHeaders } from "@/utils/jellyfin/jellyfin";
 import { getExternalSubtitleUrl } from "@/utils/jellyfin/subtitleUtils";
@@ -81,66 +84,154 @@ export async function downloadTrickplayImages(
   };
 }
 
-/**
- * Downloads external subtitle files and updates their delivery URLs to local paths
- * @returns Updated media source with local subtitle paths
- */
-export async function downloadSubtitles(
-  mediaSource: MediaSourceInfo,
-  item: BaseItemDto,
-  api: Api,
-): Promise<MediaSourceInfo> {
-  const externalSubtitles = mediaSource.MediaStreams?.filter(
-    (stream) =>
-      stream.Type === "Subtitle" && stream.DeliveryMethod === "External",
-  );
-
-  if (!externalSubtitles || externalSubtitles.length === 0) {
-    return mediaSource;
+/** The subtitle the user picked could not be fetched, so the download is not started. */
+export class RequiredSubtitleUnavailableError extends Error {
+  constructor(subtitleIndex: number | null | undefined) {
+    super(`Subtitle ${subtitleIndex} could not be downloaded`);
+    this.name = "RequiredSubtitleUnavailableError";
+    markExpectedError(this);
   }
+}
 
-  // Sequential on purpose: concurrent subtitle requests make Jellyfin's
-  // first-time extraction race with itself and serve corrupted files
-  for (const subtitle of externalSubtitles) {
-    const url = getExternalSubtitleUrl(subtitle, {
-      offline: false,
-      basePath: api.basePath,
-    });
-    if (!url) continue;
+const isExternalSubtitleStream = (stream: MediaStream) =>
+  stream.Type === "Subtitle" && stream.DeliveryMethod === "External";
 
-    const destination = new File(
-      Paths.document,
-      subtitleFileName(item, subtitle),
-    );
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-    // Skip if already exists
-    if (destination.exists) {
-      subtitle.DeliveryUrl = destination.uri;
-      continue;
-    }
+// One item's subtitles at a time across every start: a second file's extraction running beside
+// the first makes both take longer than a request waits.
+let subtitleDownloadsTail: Promise<unknown> = Promise.resolve();
 
-    // No Jellyfin credentials on a URL the server does not host.
-    const proxyHeaders = getJellyfinHeadersForUrl(url, api.basePath);
-    const headers = subtitle.IsExternalUrl
-      ? proxyHeaders
-      : { ...proxyHeaders, ...getAuthHeaders(api) };
+function oneItemAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const run = subtitleDownloadsTail.then(task);
+  subtitleDownloadsTail = run.catch(() => undefined);
+  return run;
+}
 
+/**
+ * Fetches one subtitle, trying again after each delay in `retryDelaysMs`. A request gives up
+ * after a few seconds while Jellyfin is still extracting the file's subtitles on its first
+ * request; the extraction carries on, and a later request gets its result.
+ *
+ * @returns whether the subtitle is on disk at `destination`
+ */
+async function fetchSubtitle(
+  url: string,
+  destination: File,
+  headers: Record<string, string> | undefined,
+  retryDelaysMs: readonly number[],
+  isCancelled: () => boolean,
+): Promise<boolean> {
+  for (const delayMs of [0, ...retryDelaysMs]) {
+    if (delayMs > 0) await wait(delayMs);
+    if (isCancelled()) throw new Error("Subtitle download cancelled");
     try {
       await File.downloadFileAsync(
         url,
         destination,
         optionsWithOptionalHeaders({}, headers),
       );
-      subtitle.DeliveryUrl = destination.uri;
+      return true;
     } catch (error) {
-      console.error(
-        `[SUBTITLES] Failed to download subtitle ${subtitle.Index}:`,
-        error,
-      );
+      console.warn("[SUBTITLES] Subtitle download attempt failed:", error);
+      // A transfer that broke off can leave a partial file under the name a later start reuses.
+      if (destination.exists) destination.delete();
     }
   }
+  return false;
+}
 
-  return mediaSource;
+/**
+ * Downloads the external subtitles and points their delivery URLs at the local copies.
+ *
+ * The subtitle the user picked goes first and must arrive: without it the download is not worth
+ * its video, which is fetched after this. Any other subtitle that cannot be fetched is left out
+ * of the returned media source, so the offline player never offers it nor counts it.
+ *
+ * @throws {RequiredSubtitleUnavailableError} when the picked subtitle does not arrive
+ */
+export function downloadSubtitles(
+  mediaSource: MediaSourceInfo,
+  item: BaseItemDto,
+  api: Api,
+  options: {
+    requiredSubtitleIndex?: number;
+    isCancelled?: () => boolean;
+  } = {},
+): Promise<MediaSourceInfo> {
+  const { requiredSubtitleIndex, isCancelled = () => false } = options;
+  const externalSubtitles =
+    mediaSource.MediaStreams?.filter(isExternalSubtitleStream) ?? [];
+  if (externalSubtitles.length === 0) return Promise.resolve(mediaSource);
+
+  const isRequired = (stream: MediaStream) =>
+    stream.Index === requiredSubtitleIndex;
+  const requiredFirst = [
+    ...externalSubtitles.filter(isRequired),
+    ...externalSubtitles.filter((stream) => !isRequired(stream)),
+  ];
+
+  // Sequential on purpose: concurrent subtitle requests make Jellyfin's
+  // first-time extraction race with itself and serve corrupted files
+  return oneItemAtATime(async () => {
+    const localUrls = new Map<MediaStream, string>();
+    const missing = new Set<MediaStream>();
+    // Once one subtitle has used up its retries the server is not extracting; the rest get one
+    // try each instead of minutes of waiting.
+    let retryDelaysMs = DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS;
+
+    for (const subtitle of requiredFirst) {
+      const url = getExternalSubtitleUrl(subtitle, {
+        offline: false,
+        basePath: api.basePath,
+      });
+      if (!url) continue;
+
+      const destination = new File(
+        Paths.document,
+        subtitleFileName(item, subtitle),
+      );
+      if (destination.exists) {
+        localUrls.set(subtitle, destination.uri);
+        continue;
+      }
+
+      // No Jellyfin credentials on a URL the server does not host.
+      const proxyHeaders = getJellyfinHeadersForUrl(url, api.basePath);
+      const headers = subtitle.IsExternalUrl
+        ? proxyHeaders
+        : { ...proxyHeaders, ...getAuthHeaders(api) };
+
+      const fetched = await fetchSubtitle(
+        url,
+        destination,
+        headers,
+        retryDelaysMs,
+        isCancelled,
+      );
+      if (fetched) {
+        localUrls.set(subtitle, destination.uri);
+        continue;
+      }
+      console.error(
+        `[SUBTITLES] Failed to download subtitle ${subtitle.Index}`,
+      );
+      if (isRequired(subtitle)) {
+        throw new RequiredSubtitleUnavailableError(subtitle.Index);
+      }
+      missing.add(subtitle);
+      retryDelaysMs = [];
+    }
+
+    const MediaStreams = mediaSource.MediaStreams?.filter(
+      (stream) => !missing.has(stream),
+    ).map((stream) => {
+      const localUrl = localUrls.get(stream);
+      return localUrl ? { ...stream, DeliveryUrl: localUrl } : stream;
+    });
+    return { ...mediaSource, MediaStreams };
+  });
 }
 
 /**
@@ -217,8 +308,11 @@ export async function fetchSegments(
 }
 
 /**
- * Orchestrates all additional downloads for a completed item
- * Called after main video download completes
+ * Orchestrates all additional downloads of an item, before its video is handed to native.
+ * The subtitles come first: a download whose picked subtitle cannot be fetched stops there,
+ * before anything else is written.
+ *
+ * @throws {RequiredSubtitleUnavailableError} when the picked subtitle does not arrive
  */
 export async function downloadAdditionalAssets(params: {
   item: BaseItemDto;
@@ -226,23 +320,36 @@ export async function downloadAdditionalAssets(params: {
   api: Api;
   saveImageFn: (itemId: string, url?: string) => Promise<void>;
   saveSeriesImageFn: (item: BaseItemDto) => Promise<void>;
+  requiredSubtitleIndex?: number;
+  isCancelled?: () => boolean;
 }): Promise<
   {
     trickPlayData?: TrickPlayData;
     updatedMediaSource: MediaSourceInfo;
   } & Partial<SegmentBuckets>
 > {
-  const { item, mediaSource, api, saveImageFn, saveSeriesImageFn } = params;
+  const {
+    item,
+    mediaSource,
+    api,
+    saveImageFn,
+    saveSeriesImageFn,
+    requiredSubtitleIndex,
+    isCancelled,
+  } = params;
 
-  // Run all downloads in parallel for speed
+  const updatedMediaSource = await downloadSubtitles(mediaSource, item, api, {
+    requiredSubtitleIndex,
+    isCancelled,
+  });
+
+  // Run the rest in parallel for speed
   const [
     trickPlayData,
-    updatedMediaSource,
     segments,
     // Cover images (fire and forget, errors are logged)
   ] = await Promise.all([
     downloadTrickplayImages(item, api, mediaSource.Id),
-    downloadSubtitles(mediaSource, item, api),
     item.Id
       ? fetchSegments(item.Id, api)
       : Promise.resolve({} as Partial<SegmentBuckets>),

@@ -733,6 +733,7 @@
         "all_files_deleted": "All downloads deleted successfully",
         "files_deleted_by_type": "{{count}} {{type}} deleted",
         "could_not_prepare_download_for_item": "Could not prepare the download of {{item}}",
+        "subtitle_unavailable_for_item": "The server did not send the subtitle picked for {{item}}. Try again in a minute, or pick another subtitle.",
         "no_media_source_to_download": "This item cannot be downloaded",
         "file_deleted": "{{item}} deleted"
       },

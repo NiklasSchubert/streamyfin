@@ -25,6 +25,10 @@ type RecordedDownload = {
   options?: { headers?: Record<string, string> };
 };
 const downloads: RecordedDownload[] = [];
+// Every request, failed ones included.
+const attempts: string[] = [];
+// How many more requests of a URL fail, as a request that gives up on a slow extraction does.
+const failuresLeft = new Map<string, number>();
 let inFlight = 0;
 let maxInFlight = 0;
 
@@ -50,10 +54,16 @@ class mockFakeFile {
     destination: mockFakeFile,
     options?: { headers?: Record<string, string> },
   ) => {
+    attempts.push(url);
     inFlight++;
     maxInFlight = Math.max(maxInFlight, inFlight);
     await new Promise((resolve) => setTimeout(resolve, 1));
     inFlight--;
+    const failures = failuresLeft.get(url) ?? 0;
+    if (failures > 0) {
+      failuresLeft.set(url, failures - 1);
+      throw new Error("timeout");
+    }
     downloads.push({ url, destination: destination.uri, options });
     return destination;
   };
@@ -71,13 +81,16 @@ jest.mock("expo-file-system", () => ({
   Paths: { document: "file:///documents" },
 }));
 
+import { DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS } from "@/constants/Downloads";
 import { apiAtom } from "@/providers/JellyfinProvider";
 import { makeApi } from "@/test-utils/jellyfinApi";
+import { isExpectedError } from "@/utils/errors";
 import { store } from "@/utils/store";
 import {
   downloadAdditionalAssets,
   downloadSubtitles,
   downloadTrickplayImages,
+  RequiredSubtitleUnavailableError,
 } from "./additionalDownloads";
 
 jest.mock("@/utils/customHeaders", () =>
@@ -108,6 +121,8 @@ const trickplayItem: BaseItemDto = {
 
 beforeEach(() => {
   downloads.length = 0;
+  attempts.length = 0;
+  failuresLeft.clear();
   inFlight = 0;
   maxInFlight = 0;
   store.set(apiAtom, api);
@@ -213,6 +228,146 @@ describe("downloadSubtitles", () => {
 
     expect(downloads.length).toBe(3);
     expect(maxInFlight).toBe(1);
+  });
+
+  // Each episode tapped started its own subtitle downloads, and the server extracting several
+  // files at once answered none of them within a request's time.
+  test("downloads one item's subtitles at a time, also across items", async () => {
+    const twoSubtitles = (itemId: string): MediaSourceInfo => ({
+      MediaStreams: [0, 1].map((index) => ({
+        Type: "Subtitle",
+        DeliveryMethod: "External",
+        DeliveryUrl: `/Videos/${itemId}/subs/${index}/Stream.srt`,
+        Index: index,
+        Codec: "srt",
+      })),
+    });
+
+    await Promise.all([
+      downloadSubtitles(twoSubtitles("a"), { ...trickplayItem, Id: "a" }, api),
+      downloadSubtitles(twoSubtitles("b"), { ...trickplayItem, Id: "b" }, api),
+    ]);
+
+    expect(maxInFlight).toBe(1);
+    expect(attempts.map((url) => url.split("/")[4])).toEqual([
+      "a",
+      "a",
+      "b",
+      "b",
+    ]);
+  });
+
+  // Jellyfin extracts every subtitle of a file on the first request and the request gave up
+  // first: 45 subtitles of one season were never fetched, among them the English one picked.
+  describe("a subtitle the server is slow to send", () => {
+    const subtitleUrl = (index: number) =>
+      `https://jellyfin.example.com/Videos/item-1/subs/${index}/Stream.srt`;
+    const threeSubtitles: MediaSourceInfo = {
+      MediaStreams: [5, 6, 7].map((index) => ({
+        Type: "Subtitle",
+        DeliveryMethod: "External",
+        DeliveryUrl: `/Videos/item-1/subs/${index}/Stream.srt`,
+        Index: index,
+        Codec: "srt",
+      })),
+    };
+    const download = async (requiredSubtitleIndex?: number) => {
+      const result = downloadSubtitles(threeSubtitles, trickplayItem, api, {
+        requiredSubtitleIndex,
+      });
+      const settled = result.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      await jest.runAllTimersAsync();
+      return settled;
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(console, "warn").mockImplementation(() => {});
+      jest.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    test("is asked again until it arrives", async () => {
+      failuresLeft.set(subtitleUrl(6), 2);
+
+      const { value } = (await download(6)) as { value: MediaSourceInfo };
+
+      expect(attempts.filter((url) => url === subtitleUrl(6))).toHaveLength(3);
+      expect(
+        value.MediaStreams?.find((stream) => stream.Index === 6)?.DeliveryUrl,
+      ).toBe("file:///documents/some_movie__subtitle_6.srt");
+    });
+
+    test("is asked first when it is the one picked", async () => {
+      await download(7);
+
+      expect(attempts.at(0)).toBe(subtitleUrl(7));
+    });
+
+    test("fails the download when it is the one picked and never arrives", async () => {
+      failuresLeft.set(subtitleUrl(6), Number.POSITIVE_INFINITY);
+
+      const { error } = (await download(6)) as { error: unknown };
+
+      expect(error).toBeInstanceOf(RequiredSubtitleUnavailableError);
+      expect(isExpectedError(error)).toBe(true);
+      // Every try was of the picked one: nothing else is fetched for a download that stops.
+      expect(attempts).toEqual(
+        Array(DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS.length + 1).fill(
+          subtitleUrl(6),
+        ),
+      );
+    });
+
+    test("is left out of the offline record when it is not the one picked", async () => {
+      failuresLeft.set(subtitleUrl(6), Number.POSITIVE_INFINITY);
+
+      const { value } = (await download(5)) as { value: MediaSourceInfo };
+
+      expect(value.MediaStreams?.map((stream) => stream.Index)).toEqual([5, 7]);
+      expect(value.MediaStreams?.map((stream) => stream.DeliveryUrl)).toEqual([
+        "file:///documents/some_movie__subtitle_5.srt",
+        "file:///documents/some_movie__subtitle_7.srt",
+      ]);
+    });
+
+    // Once one subtitle used up its tries the server is not extracting, and twenty more
+    // subtitles waiting the same minutes would hold the download for an hour.
+    test("leaves the subtitles after one that never arrived a single try each", async () => {
+      failuresLeft.set(subtitleUrl(5), Number.POSITIVE_INFINITY);
+      failuresLeft.set(subtitleUrl(6), Number.POSITIVE_INFINITY);
+
+      await download();
+
+      expect(attempts.filter((url) => url === subtitleUrl(6))).toHaveLength(1);
+    });
+  });
+
+  test("stops when the download is cancelled", async () => {
+    const mediaSource: MediaSourceInfo = {
+      MediaStreams: [
+        {
+          Type: "Subtitle",
+          DeliveryMethod: "External",
+          DeliveryUrl: "/Videos/item-1/subs/3/Stream.srt",
+          Index: 3,
+          Codec: "srt",
+        },
+      ],
+    };
+
+    await expect(
+      downloadSubtitles(mediaSource, trickplayItem, api, {
+        isCancelled: () => true,
+      }),
+    ).rejects.toThrow();
+    expect(attempts).toEqual([]);
   });
 });
 

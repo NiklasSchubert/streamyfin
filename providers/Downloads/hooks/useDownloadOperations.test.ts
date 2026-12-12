@@ -30,6 +30,8 @@ const mockDownloadAdditionalAssets = jest.fn();
 jest.mock("../additionalDownloads", () => ({
   downloadAdditionalAssets: (...args: unknown[]) =>
     mockDownloadAdditionalAssets(...args),
+  RequiredSubtitleUnavailableError: jest.requireActual("../additionalDownloads")
+    .RequiredSubtitleUnavailableError,
 }));
 const mockBuildDownloadActivityMetadata = jest.fn();
 jest.mock("../liveActivity", () => ({
@@ -48,6 +50,7 @@ jest.mock("@/utils/customHeaders", () =>
 );
 
 import { toast } from "sonner-native";
+import { RequiredSubtitleUnavailableError } from "../additionalDownloads";
 import {
   getPendingDownload,
   removePendingDownload,
@@ -632,6 +635,61 @@ describe("startBackgroundDownload", () => {
     );
 
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  // Subtitle requests that timed out while Jellyfin extracted them were left out, and the video
+  // came down without the subtitle the user picked.
+  describe("the subtitle the user picked", () => {
+    it("is asked of the asset step as required", async () => {
+      const { operations } = await renderOperations();
+
+      await act(() =>
+        operations.startBackgroundDownload(
+          url,
+          item,
+          mediaSource,
+          maxBitrate,
+          1,
+          2,
+        ),
+      );
+
+      expect(mockDownloadAdditionalAssets).toHaveBeenCalledTimes(1);
+      expect(mockDownloadAdditionalAssets.mock.calls[0][0]).toMatchObject({
+        requiredSubtitleIndex: 2,
+      });
+    });
+
+    it("keeps the video from starting when it cannot be fetched, and says why", async () => {
+      mockDownloadAdditionalAssets.mockRejectedValueOnce(
+        new RequiredSubtitleUnavailableError(2),
+      );
+      const { operations, getProcesses } = await renderOperations();
+
+      await expect(
+        act(() =>
+          operations.startBackgroundDownload(
+            url,
+            item,
+            mediaSource,
+            maxBitrate,
+            1,
+            2,
+          ),
+        ),
+      ).rejects.toBeInstanceOf(RequiredSubtitleUnavailableError);
+
+      expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
+      expect(getPendingDownload("item-1")).toBeUndefined();
+      expect(getProcesses()).toEqual([]);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(
+        "home.downloads.toasts.failed_to_start_download",
+        {
+          description: "home.downloads.toasts.subtitle_unavailable_for_item",
+        },
+      );
+    });
   });
 
   it("names the toast that says the download started after the item", async () => {
