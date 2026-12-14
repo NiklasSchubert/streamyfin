@@ -65,6 +65,10 @@ jest.mock("@/utils/atoms/settings", () => ({
 jest.mock("@/utils/jellyfin/media/getStreamUrl", () => ({
   getDownloadStreamUrl: jest.fn(),
 }));
+const mockGetItem = jest.fn();
+jest.mock("@jellyfin/sdk/lib/utils/api", () => ({
+  getLibraryApi: () => ({ getItem: mockGetItem }),
+}));
 jest.mock("@/components/common/HeaderIcon", () => ({
   HeaderIcon: ({ name }: { name: string }) => {
     const { useEffect } = jest.requireActual("react");
@@ -273,6 +277,35 @@ describe("DownloadSingleItem", () => {
       "500 Kb/s",
       "250 Kb/s",
     ]);
+  });
+
+  // On airport Wi-Fi the item asked for again (for its chapters) got no
+  // answer, and with no time limit the tap stayed preparing for good.
+  test("gives up on the item's refresh after a time limit and downloads the item as shown", async () => {
+    const { Chapters: _, ...withoutChapters } = MOVIE;
+    mockGetItem.mockRejectedValue(new Error("timeout of 30000ms exceeded"));
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: MEDIA_SOURCE,
+    });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    await render(<DownloadSingleItem item={withoutChapters} />);
+
+    await confirmDownload();
+    warn.mockRestore();
+
+    expect(mockGetItem.mock.calls).toEqual([
+      [{ itemId: "movie-1", userId: "user-1" }, { timeout: 30_000 }],
+    ]);
+    expect(mockStartBackgroundDownload).toHaveBeenCalledWith(
+      "http://server/download",
+      withoutChapters,
+      MEDIA_SOURCE,
+      expect.anything(),
+      undefined,
+      -1,
+    );
   });
 
   test("draws the ring of a download in progress filled to its progress", async () => {

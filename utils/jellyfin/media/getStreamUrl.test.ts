@@ -483,4 +483,78 @@ describe("getDownloadStreamUrl", () => {
       expect(segmented).toBe(false);
     });
   });
+
+  describe("asking the server on a flaky network", () => {
+    const PLAYBACK_INFO =
+      "https://jellyfin.example.com/Items/item-1/PlaybackInfo";
+    const answer = {
+      PlaySessionId: "session-1",
+      MediaSources: [{ Id: "media-1" }],
+    };
+    const ask = (api: ReturnType<typeof makeApi>) =>
+      getDownloadStreamUrl({
+        api,
+        item: { Id: "item-1", Type: "Movie" },
+        userId: "user-1",
+        retryDelayMs: 0,
+      });
+
+    // On airport Wi-Fi a lost request left the tap waiting forever: the SDK
+    // client has no timeout of its own.
+    test("gives the request a time limit", async () => {
+      const api = makeApi();
+      api.mock.onPost(PLAYBACK_INFO).reply(200, answer);
+
+      await ask(api);
+
+      expect(api.mock.history.post.map((request) => request.timeout)).toEqual([
+        30_000,
+      ]);
+    });
+
+    test.each([
+      [
+        "timed out",
+        (api: ReturnType<typeof makeApi>) =>
+          api.mock.onPost(PLAYBACK_INFO).timeoutOnce(),
+      ],
+      [
+        "got no answer",
+        (api: ReturnType<typeof makeApi>) =>
+          api.mock.onPost(PLAYBACK_INFO).networkErrorOnce(),
+      ],
+      [
+        "got a gateway's answer",
+        (api: ReturnType<typeof makeApi>) =>
+          api.mock.onPost(PLAYBACK_INFO).replyOnce(502),
+      ],
+    ])("asks again when the request %s", async (_, failOnce) => {
+      const api = makeApi();
+      failOnce(api);
+      api.mock.onPost(PLAYBACK_INFO).reply(200, answer);
+
+      const result = await ask(api);
+
+      expect(api.mock.history.post).toHaveLength(2);
+      expect(new URL(result!.url!).pathname).toBe("/Items/media-1/Download");
+    });
+
+    test("gives up after its third try", async () => {
+      const api = makeApi();
+      api.mock.onPost(PLAYBACK_INFO).networkError();
+
+      await expect(ask(api)).rejects.toThrow();
+
+      expect(api.mock.history.post).toHaveLength(3);
+    });
+
+    test("does not ask again once the server itself refused", async () => {
+      const api = makeApi();
+      api.mock.onPost(PLAYBACK_INFO).reply(400);
+
+      await expect(ask(api)).rejects.toThrow();
+
+      expect(api.mock.history.post).toHaveLength(1);
+    });
+  });
 });

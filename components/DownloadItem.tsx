@@ -19,7 +19,10 @@ import { toast } from "sonner-native";
 import { HEADER_ICON_SIZE } from "@/components/common/HeaderButton";
 import { HeaderIcon } from "@/components/common/HeaderIcon";
 import { Colors } from "@/constants/Colors";
-import { DOWNLOAD_OPTIONS_HINT_SHOWN_KEY } from "@/constants/Downloads";
+import {
+  DOWNLOAD_OPTIONS_HINT_SHOWN_KEY,
+  DOWNLOAD_TAP_REQUEST_TIMEOUT_MS,
+} from "@/constants/Downloads";
 import useRouter from "@/hooks/useAppRouter";
 import useDefaultPlaySettings from "@/hooks/useDefaultPlaySettings";
 import { useDownload } from "@/providers/DownloadProvider";
@@ -323,10 +326,10 @@ export const DownloadItems: React.FC<DownloadProps> = ({
         let itemForDownload = item;
         if (!itemForDownload.Chapters && itemForDownload.Id) {
           try {
-            const enriched = await getLibraryApi(api).getItem({
-              itemId: itemForDownload.Id,
-              userId: user.Id!,
-            });
+            const enriched = await getLibraryApi(api).getItem(
+              { itemId: itemForDownload.Id, userId: user.Id! },
+              { timeout: DOWNLOAD_TAP_REQUEST_TIMEOUT_MS },
+            );
             if (enriched.data) {
               itemForDownload = enriched.data;
             }

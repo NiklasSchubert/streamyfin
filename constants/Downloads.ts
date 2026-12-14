@@ -19,6 +19,15 @@ export const DOWNLOAD_PART_VALIDATOR_SUFFIX = ".part.validator";
 // resumed from (SegmentedDownloadEngine.kt). The native side owns the value; this mirrors it.
 export const DOWNLOAD_SEGMENTED_CHECKPOINT_SUFFIX = ".segmented.json";
 
+// How long each request behind a download tap may take, in ms: the SDK client has none of its
+// own, and a request lost on a flaky network left the tap preparing for good.
+export const DOWNLOAD_TAP_REQUEST_TIMEOUT_MS = 30_000;
+// How many times the PlaybackInfo request behind a download tap goes out when no answer came back,
+// and the wait between two tries, in ms. A gateway status counts as no answer; any other error
+// status is the server's answer and is not asked again.
+export const DOWNLOAD_PLAYBACK_INFO_ATTEMPTS = 3;
+export const DOWNLOAD_PLAYBACK_INFO_RETRY_DELAY_MS = 2_000;
+
 // Waits before each new try of a subtitle download. Jellyfin extracts every subtitle of a file on
 // the first request, which took up to two minutes for a large remux while a request gives up after
 // ten seconds; the tries cover nearly three minutes before a download is given up.

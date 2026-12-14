@@ -7,9 +7,14 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { BaseItemKind } from "@jellyfin/sdk/lib/generated-client/models/base-item-kind";
 import { getLibraryApi, getMediaInfoApi } from "@jellyfin/sdk/lib/utils/api";
-import { DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS } from "@/constants/Downloads";
+import {
+  DOWNLOAD_PLAYBACK_INFO_ATTEMPTS,
+  DOWNLOAD_PLAYBACK_INFO_RETRY_DELAY_MS,
+  DOWNLOAD_TAP_REQUEST_TIMEOUT_MS,
+  DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS,
+} from "@/constants/Downloads";
 import { redactCredentials } from "@/utils/redactCredentials";
-import { markExpectedError } from "../../errors";
+import { isConnectivityError, markExpectedError } from "../../errors";
 import { generateDownloadProfile } from "../../profiles/download";
 import type { DownloadFormat } from "../../profiles/downloadOptions";
 import type { AudioTranscodeModeType } from "../../profiles/native";
@@ -352,6 +357,22 @@ export const getStreamUrl = async ({
   };
 };
 
+/** A request without an answer is sent again, a few times. */
+const withConnectivityRetries = async <T>(
+  request: () => Promise<T>,
+  retryDelayMs: number,
+): Promise<T> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      const isLastAttempt = attempt >= DOWNLOAD_PLAYBACK_INFO_ATTEMPTS;
+      if (!isConnectivityError(error) || isLastAttempt) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+  }
+};
+
 export const getDownloadStreamUrl = async ({
   api,
   item,
@@ -362,6 +383,7 @@ export const getDownloadStreamUrl = async ({
   mediaSourceId,
   audioMode = "auto",
   format,
+  retryDelayMs = DOWNLOAD_PLAYBACK_INFO_RETRY_DELAY_MS,
 }: {
   api: Api | null | undefined;
   item: BaseItemDto | null | undefined;
@@ -372,6 +394,7 @@ export const getDownloadStreamUrl = async ({
   mediaSourceId?: string | null;
   audioMode?: AudioTranscodeModeType;
   format?: DownloadFormat;
+  retryDelayMs?: number;
 }): Promise<{
   url: string | null;
   sessionId: string | null;
@@ -394,10 +417,15 @@ export const getDownloadStreamUrl = async ({
     AudioStreamIndex: audioStreamIndex,
     MediaSourceId: mediaSourceId,
   };
-  const res = await getMediaInfoApi(api).getPostedPlaybackInfo({
-    itemId: item.Id,
-    playbackInfoDto,
-  });
+  const itemId = item.Id;
+  const res = await withConnectivityRetries(
+    () =>
+      getMediaInfoApi(api).getPostedPlaybackInfo(
+        { itemId, playbackInfoDto },
+        { timeout: DOWNLOAD_TAP_REQUEST_TIMEOUT_MS },
+      ),
+    retryDelayMs,
+  );
 
   if (res.status !== 200) {
     console.error("Error getting playback info:", res.status, res.statusText);
