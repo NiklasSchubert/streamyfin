@@ -7,6 +7,7 @@ import type {
   DownloadErrorEvent,
   DownloadLogEvent,
   DownloadProgressEvent,
+  DownloadSidecar,
   DownloadStartedEvent,
 } from "./src/BackgroundDownloader.types";
 import BackgroundDownloaderModule from "./src/BackgroundDownloaderModule";
@@ -23,11 +24,16 @@ export interface BackgroundDownloader {
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
   ): Promise<number>;
+  /**
+   * @param sidecars Android only: fetched by the same job, see {@link DownloadSidecar}. iOS
+   * downloads them in JS before the video.
+   */
   enqueueDownload(
     url: string,
     destinationPath?: string,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    sidecars?: DownloadSidecar[],
   ): Promise<number>;
   /**
    * Android only. Downloads a transcode's HLS stream segment by segment into one `.ts` file at
@@ -44,6 +50,7 @@ export interface BackgroundDownloader {
     itemRuntimeTicks: number,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    sidecars?: DownloadSidecar[],
   ): Promise<number>;
   /**
    * Android only. Stops a segmented download and its server encodes and deletes its partial file
@@ -110,12 +117,23 @@ const BackgroundDownloader: BackgroundDownloader = {
     destinationPath?: string,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    sidecars?: DownloadSidecar[],
   ): Promise<number> {
+    // The iOS module rejects a call with more arguments than it declares.
+    if (Platform.OS !== "android") {
+      return await BackgroundDownloaderModule.enqueueDownload(
+        url,
+        destinationPath,
+        metadata,
+        headers,
+      );
+    }
     return await BackgroundDownloaderModule.enqueueDownload(
       url,
       destinationPath,
       metadata,
       headers,
+      sidecars,
     );
   },
 
@@ -125,6 +143,7 @@ const BackgroundDownloader: BackgroundDownloader = {
     itemRuntimeTicks: number,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    sidecars?: DownloadSidecar[],
   ): Promise<number> {
     if (
       Platform.OS !== "android" ||
@@ -138,6 +157,7 @@ const BackgroundDownloader: BackgroundDownloader = {
       itemRuntimeTicks,
       metadata,
       headers,
+      sidecars,
     );
   },
 
@@ -229,5 +249,6 @@ export type {
   DownloadErrorEvent,
   DownloadLogEvent,
   DownloadProgressEvent,
+  DownloadSidecar,
   DownloadStartedEvent,
 };

@@ -21,6 +21,14 @@ export function getNotificationContent(
 ): { title: string; body: string } {
   const name = getNotificationItemName(item);
 
+  if (failure?.kind === "subtitle_unavailable") {
+    return {
+      title: t("home.downloads.toasts.download_failed"),
+      body: t("home.downloads.toasts.subtitle_unavailable_for_item", {
+        item: item.Name,
+      }),
+    };
+  }
   if (failure) {
     return {
       title: t("home.downloads.toasts.download_failed"),

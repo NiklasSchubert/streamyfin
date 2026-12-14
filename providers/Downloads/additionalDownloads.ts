@@ -14,6 +14,7 @@ import { markExpectedError } from "@/utils/errors";
 import { getItemImage } from "@/utils/getItemImage";
 import { getAuthHeaders } from "@/utils/jellyfin/jellyfin";
 import { getExternalSubtitleUrl } from "@/utils/jellyfin/subtitleUtils";
+import { storage } from "@/utils/mmkv";
 import { fetchAndParseSegments, type SegmentBuckets } from "@/utils/segments";
 import { generateTrickplayUrl, getTrickplayInfo } from "@/utils/trickplay";
 import type { TrickPlayData } from "./types";
@@ -308,7 +309,35 @@ export async function fetchSegments(
 }
 
 /**
- * Orchestrates all additional downloads of an item, before its video is handed to native.
+ * What an Android download fetches in JS, without holding its video back: the images the
+ * downloads list shows and the media segments. A cover already stored is kept. Best effort.
+ *
+ * @returns the segments, or undefined when they could not be fetched
+ */
+export async function fetchSupplementaryAssets(params: {
+  item: BaseItemDto;
+  api: Api;
+  saveImageFn: (itemId: string, url?: string) => Promise<void>;
+  saveSeriesImageFn: (item: BaseItemDto) => Promise<void>;
+}): Promise<Partial<SegmentBuckets> | undefined> {
+  const { item, api, saveImageFn, saveSeriesImageFn } = params;
+  const itemId = item.Id;
+  if (!itemId) return undefined;
+  const hasCover = !!storage.getString(itemId);
+  const [segments] = await Promise.all([
+    fetchAndParseSegments(itemId, api).catch((error) => {
+      console.error("[SEGMENTS] Failed to fetch segments:", error);
+      return undefined;
+    }),
+    hasCover ? undefined : downloadCoverImage(item, api, saveImageFn),
+    downloadSeriesImage(item, saveSeriesImageFn),
+  ]);
+  return segments;
+}
+
+/**
+ * Orchestrates all additional downloads of an item on iOS, before its video is handed to native.
+ * Android's download job fetches the subtitles and trickplay sheets itself.
  * The subtitles come first: a download whose picked subtitle cannot be fetched stops there,
  * before anything else is written.
  *

@@ -1,3 +1,4 @@
+import type { Api } from "@jellyfin/sdk";
 import type {
   BaseItemDto,
   MediaSourceInfo,
@@ -6,6 +7,7 @@ import { File, Paths } from "expo-file-system";
 import type { TFunction } from "i18next";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { Platform } from "react-native";
 import { toast } from "sonner-native";
 import type { Bitrate } from "@/components/BitrateSelector";
 import useImageStorage from "@/hooks/useImageStorage";
@@ -15,14 +17,18 @@ import useDownloadHelper from "@/utils/download";
 import { estimateDownloadActivitySize } from "@/utils/downloadSize";
 import { logAndCaptureError } from "@/utils/log";
 import { redactCredentials } from "@/utils/redactCredentials";
+import type { SegmentBuckets } from "@/utils/segments";
 import {
   downloadAdditionalAssets,
+  fetchSupplementaryAssets,
   RequiredSubtitleUnavailableError,
 } from "../additionalDownloads";
 import {
   clearAllDownloadedItems,
   getAllDownloadedItems,
+  getDownloadedItemById,
   removeDownloadedItem,
+  updateDownloadedItem,
 } from "../database";
 import {
   calculateTotalDownloadedSize,
@@ -40,7 +46,12 @@ import {
   buildVideoFileName,
   getSegmentedDownloadInfo,
 } from "../segmentedDownload";
-import type { JobStatus } from "../types";
+import {
+  type PendingSidecar,
+  planSidecars,
+  toNativeSidecars,
+} from "../sidecars";
+import type { JobStatus, TrickPlayData } from "../types";
 import { getDownloadToastId } from "../utils";
 import {
   cancelVideoTransfer,
@@ -83,6 +94,48 @@ function startFailureDescription(
   return error instanceof Error ? error.message : "Unknown error";
 }
 
+/** What a download carries beside its video when it is handed to native. */
+type PreparedAssets = {
+  mediaSource: MediaSourceInfo;
+  trickPlayData?: TrickPlayData;
+  /** Fetched by the native job (Android). */
+  sidecars?: PendingSidecar[];
+} & Partial<SegmentBuckets>;
+
+/**
+ * Android's download job fetches the subtitles and trickplay sheets itself, under its foreground
+ * service: only planned here. iOS fetches them in JS before the video.
+ *
+ * @throws {RequiredSubtitleUnavailableError} on iOS, when the picked subtitle does not arrive
+ */
+async function prepareAssets(params: {
+  item: BaseItemDto;
+  mediaSource: MediaSourceInfo;
+  api: Api;
+  saveImageFn: (itemId: string, url?: string) => Promise<void>;
+  saveSeriesImageFn: (item: BaseItemDto) => Promise<void>;
+  requiredSubtitleIndex?: number;
+  isCancelled: () => boolean;
+}): Promise<PreparedAssets> {
+  const { item, mediaSource, api, requiredSubtitleIndex } = params;
+  if (Platform.OS === "android") {
+    return planSidecars(item, mediaSource, api, requiredSubtitleIndex);
+  }
+  const { updatedMediaSource, ...assets } =
+    await downloadAdditionalAssets(params);
+  return { mediaSource: updatedMediaSource, ...assets };
+}
+
+/** Segments fetched after the enqueue go where the download is by then. */
+function storeSegments(itemId: string, segments: Partial<SegmentBuckets>) {
+  if (getPendingDownload(itemId)) {
+    updatePendingDownload(itemId, { ...segments, segmentsPending: false });
+    return;
+  }
+  const downloaded = getDownloadedItemById(itemId);
+  if (downloaded) updateDownloadedItem(itemId, { ...downloaded, ...segments });
+}
+
 /** Items whose start has not finished handing the download to native yet. */
 export function startInFlightIds(): ReadonlySet<string> {
   return new Set(startsInFlight.keys());
@@ -112,6 +165,23 @@ export function useDownloadOperations({
   const { saveSeriesPrimaryImage } = useDownloadHelper();
   const { saveImage } = useImageStorage();
   const { cancelPreparing } = usePreparingDownloads();
+
+  /** The cover, series image and media segments of a download, without waiting for them. */
+  const fetchSupplements = useCallback(
+    (item: BaseItemDto) => {
+      if (!api || !item.Id) return;
+      const itemId = item.Id;
+      fetchSupplementaryAssets({
+        item,
+        api,
+        saveImageFn: saveImage,
+        saveSeriesImageFn: saveSeriesPrimaryImage,
+      }).then((segments) => {
+        if (segments) storeSegments(itemId, segments);
+      });
+    },
+    [api, saveImage, saveSeriesPrimaryImage],
+  );
 
   const startBackgroundDownload = useCallback(
     async (
@@ -150,8 +220,7 @@ export function useDownloadOperations({
         }
         startsInFlight.set(processId, start);
 
-        // Download all additional assets BEFORE starting native video download
-        const additionalAssets = await downloadAdditionalAssets({
+        const assets = await prepareAssets({
           item,
           mediaSource,
           api,
@@ -160,6 +229,7 @@ export function useDownloadOperations({
           requiredSubtitleIndex: subtitleStreamIndex,
           isCancelled: () => start.cancelled,
         });
+        const fetchesSegmentsLater = assets.sidecars !== undefined;
 
         // Ensure URL is absolute (not relative) before storing
         let downloadUrl = url;
@@ -186,15 +256,15 @@ export function useDownloadOperations({
           progress: 0,
           status: "queued",
           timestamp: new Date(),
-          mediaSource: additionalAssets.updatedMediaSource,
+          mediaSource: assets.mediaSource,
           maxBitrate,
           bytesDownloaded: 0,
-          trickPlayData: additionalAssets.trickPlayData,
-          introSegments: additionalAssets.introSegments,
-          creditSegments: additionalAssets.creditSegments,
-          recapSegments: additionalAssets.recapSegments,
-          commercialSegments: additionalAssets.commercialSegments,
-          previewSegments: additionalAssets.previewSegments,
+          trickPlayData: assets.trickPlayData,
+          introSegments: assets.introSegments,
+          creditSegments: assets.creditSegments,
+          recapSegments: assets.recapSegments,
+          commercialSegments: assets.commercialSegments,
+          previewSegments: assets.previewSegments,
           audioStreamIndex,
           subtitleStreamIndex,
           segmented,
@@ -268,20 +338,22 @@ export function useDownloadOperations({
           inputUrl: downloadUrl,
           videoFileName,
           item,
-          mediaSource: additionalAssets.updatedMediaSource,
+          mediaSource: assets.mediaSource,
           maxBitrate,
           deviceId,
-          trickPlayData: additionalAssets.trickPlayData,
-          introSegments: additionalAssets.introSegments,
-          creditSegments: additionalAssets.creditSegments,
-          recapSegments: additionalAssets.recapSegments,
-          commercialSegments: additionalAssets.commercialSegments,
-          previewSegments: additionalAssets.previewSegments,
+          trickPlayData: assets.trickPlayData,
+          introSegments: assets.introSegments,
+          creditSegments: assets.creditSegments,
+          recapSegments: assets.recapSegments,
+          commercialSegments: assets.commercialSegments,
+          previewSegments: assets.previewSegments,
           audioStreamIndex,
           subtitleStreamIndex,
           activityMetadata,
           segmented,
           itemRuntimeTicks,
+          sidecars: assets.sidecars,
+          ...(fetchesSegmentsLater ? { segmentsPending: true } : {}),
         });
 
         const transfer: VideoTransfer = {
@@ -292,7 +364,11 @@ export function useDownloadOperations({
           activityMetadata,
         };
         const headers = getJellyfinHeadersForUrl(downloadUrl, api?.basePath);
-        const taskId = await enqueueVideoTransfer(transfer, headers);
+        const taskId = await enqueueVideoTransfer(
+          transfer,
+          headers,
+          toNativeSidecars(assets.sidecars, api),
+        );
 
         // A cancel while native was taking the download found the record, so the files are
         // gone, but not the task id: it could only try the queue, where the download was not
@@ -330,6 +406,7 @@ export function useDownloadOperations({
           }),
           { id: getDownloadToastId(processId) },
         );
+        if (fetchesSegmentsLater) fetchSupplements(item);
       } catch (error) {
         // The user cancelled this start and has been told so. cancelDownload cleaned up, and
         // the record and the files of the item may belong to a newer start by now.
@@ -367,7 +444,17 @@ export function useDownloadOperations({
         }
       }
     },
-    [api, authHeader, processes, setProcesses, removeProcess, t],
+    [
+      api,
+      authHeader,
+      processes,
+      setProcesses,
+      removeProcess,
+      t,
+      saveImage,
+      saveSeriesPrimaryImage,
+      fetchSupplements,
+    ],
   );
 
   const cancelDownload = useCallback(
@@ -550,6 +637,7 @@ export function useDownloadOperations({
 
   return {
     startBackgroundDownload,
+    fetchSupplements,
     cancelDownload,
     deleteFile,
     deleteItems,

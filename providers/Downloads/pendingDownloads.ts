@@ -8,6 +8,7 @@ import type { DownloadActivityMetadata } from "@/modules/background-downloader";
 import { logAndCaptureError } from "@/utils/log";
 import { storage } from "@/utils/mmkv";
 import { addDownloadedItem } from "./database";
+import { type PendingSidecar, sidecarsOnDisk } from "./sidecars";
 import type { DownloadedItem, MediaTimeSegment, TrickPlayData } from "./types";
 import { isPlainFileName } from "./utils";
 
@@ -54,6 +55,17 @@ export interface PendingDownload {
   segmented?: boolean;
   /** Item runtime in Jellyfin ticks (100 ns), for a segmented download's progress and restarts. */
   itemRuntimeTicks?: number;
+  /**
+   * Android: the subtitles and trickplay sheets the native job fetches with the video. The media
+   * source and trickPlayData point at where they will be; what arrived is read from disk when
+   * the download is finalized. Absent where JS fetched them before the video (iOS, older records).
+   */
+  sidecars?: PendingSidecar[];
+  /**
+   * Android: the media segments are fetched after the enqueue, and are not on the record yet.
+   * They are asked for again once the download is finalized.
+   */
+  segmentsPending?: boolean;
 }
 
 const PENDING_DOWNLOADS_KEY = "downloads.pending.v1.json";
@@ -143,13 +155,14 @@ export function finalizePendingDownload(
   videoFileSize: number,
   isTranscoded?: boolean,
 ): DownloadedItem {
+  const { mediaSource, trickPlayData } = sidecarsOnDisk(record);
   const downloadedItem: DownloadedItem = {
     item: record.item,
-    mediaSource: record.mediaSource,
+    mediaSource,
     videoFilePath: pendingDownloadFileUri(record),
     videoFileSize,
     videoFileName: record.videoFileName,
-    trickPlayData: record.trickPlayData,
+    trickPlayData,
     introSegments: record.introSegments,
     creditSegments: record.creditSegments,
     recapSegments: record.recapSegments,

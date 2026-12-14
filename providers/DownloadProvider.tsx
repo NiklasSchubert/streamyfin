@@ -24,6 +24,7 @@ import { useDownloadOperations } from "./Downloads/hooks/useDownloadOperations";
 import { useDownloadReconciliation } from "./Downloads/hooks/useDownloadReconciliation";
 import { usePreparingDownloads } from "./Downloads/hooks/usePreparingDownloads";
 import { setDownloadLiveActivityEnabled } from "./Downloads/liveActivity";
+import type { PendingDownload } from "./Downloads/pendingDownloads";
 import type { JobStatus } from "./Downloads/types";
 import { apiAtom } from "./JellyfinProvider";
 
@@ -110,25 +111,10 @@ function useDownloadProvider() {
     [setProcesses],
   );
 
-  // Set up download event handlers
-  useDownloadEventHandlers({
-    processes,
-    updateProcess,
-    removeProcess,
-    onSuccess: successHapticFeedback,
-    onDataChange: triggerRefresh,
-  });
-
-  // Settle downloads left over from a previous app session (finished while JS was dead,
-  // still transferring natively, or queued and lost with the process).
-  useDownloadReconciliation({
-    setProcesses,
-    onDataChange: triggerRefresh,
-  });
-
   // Get download operation functions
   const {
     startBackgroundDownload,
+    fetchSupplements,
     cancelDownload,
     deleteFile,
     deleteItems,
@@ -142,6 +128,33 @@ function useDownloadProvider() {
     api,
     authHeader,
     onDataChange: triggerRefresh,
+  });
+
+  // The fetch after the enqueue may not have come back, or died with the app.
+  const onFinalized = useCallback(
+    (record: PendingDownload) => {
+      if (record.segmentsPending) fetchSupplements(record.item);
+    },
+    [fetchSupplements],
+  );
+
+  // Set up download event handlers
+  useDownloadEventHandlers({
+    processes,
+    updateProcess,
+    removeProcess,
+    onSuccess: successHapticFeedback,
+    onDataChange: triggerRefresh,
+    onFinalized,
+  });
+
+  // Settle downloads left over from a previous app session (finished while JS was dead,
+  // still transferring natively, or queued and lost with the process).
+  useDownloadReconciliation({
+    setProcesses,
+    onDataChange: triggerRefresh,
+    api,
+    onFinalized,
   });
 
   return {

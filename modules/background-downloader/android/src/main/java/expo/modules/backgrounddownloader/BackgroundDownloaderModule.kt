@@ -12,14 +12,17 @@ import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
 import java.io.File
 
-data class DownloadTaskInfo(
+private data class DownloadTaskInfo(
   val url: String,
   val destinationPath: String?,
   val itemId: String? = null,
   /** Custom proxy auth headers for a server behind an access gateway. */
-  val headers: Map<String, String>? = null
+  val headers: Map<String, String>? = null,
+  val sidecars: List<Sidecar> = emptyList()
 )
 
 private data class QueuedDownload(
@@ -28,8 +31,21 @@ private data class QueuedDownload(
   val itemId: String?,
   val headers: Map<String, String>?,
   /** Set for a segmented HLS download: the item runtime its progress and end are measured against. */
-  val segmentedRuntimeTicks: Long? = null
+  val segmentedRuntimeTicks: Long? = null,
+  val sidecars: List<Sidecar> = emptyList()
 )
+
+/** A sidecar as JS hands it over, with the headers it is fetched with. */
+class SidecarRecord : Record {
+  @Field val url: String = ""
+  @Field val destinationPath: String = ""
+  @Field val kind: String = ""
+  @Field val required: Boolean = false
+  @Field val headers: Map<String, String>? = null
+}
+
+private fun List<SidecarRecord>?.toSidecars(): List<Sidecar> =
+  orEmpty().map { Sidecar(it.url, it.destinationPath, SidecarKind.of(it.kind), it.required, it.headers.orEmpty()) }
 
 class BackgroundDownloaderModule : Module() {
   companion object {
@@ -53,6 +69,8 @@ class BackgroundDownloaderModule : Module() {
   /// be touched from two of them at once. Methods suffixed `Locked` assume the lock is held.
   private val stateLock = Any()
   private val downloadTasks = mutableMapOf<Int, DownloadTaskInfo>()
+  /** The sidecar phase a task is in, before or after its video. */
+  private val sidecarJobs = mutableMapOf<Int, SidecarJob>()
   private val downloadQueue = DownloadQueue<QueuedDownload>()
   private var taskIdCounter = 1
 
@@ -105,6 +123,7 @@ class BackgroundDownloaderModule : Module() {
       // Both keep their partial files: the reloaded app continues them.
       downloadManager.shutdown()
       if (segmentedEngineLazy.isInitialized()) segmentedEngine.shutdown()
+      stopSidecarJobs()
       if (serviceBound) {
         try {
           context.unbindService(serviceConnection)
@@ -120,16 +139,15 @@ class BackgroundDownloaderModule : Module() {
     // on both platforms regardless — JS always passes three arguments.
     AsyncFunction("startDownload") { urlString: String, destinationPath: String?, metadata: Map<String, Any?>?, headers: Map<String, String>?, promise: Promise ->
       try {
-        val taskId = synchronized(stateLock) {
-          startDownloadLocked(urlString, destinationPath, metadata?.get("itemId") as? String, headers)
-        }
+        val download = QueuedDownload(urlString, destinationPath, metadata?.get("itemId") as? String, headers)
+        val taskId = synchronized(stateLock) { startDownloadLocked(download) }
         promise.resolve(taskId)
       } catch (e: Exception) {
         promise.reject("DOWNLOAD_ERROR", "Failed to start download: ${e.message}", e)
       }
     }
 
-    AsyncFunction("enqueueDownload") { urlString: String, destinationPath: String?, metadata: Map<String, Any?>?, headers: Map<String, String>?, promise: Promise ->
+    AsyncFunction("enqueueDownload") { urlString: String, destinationPath: String?, metadata: Map<String, Any?>?, headers: Map<String, String>?, sidecars: List<SidecarRecord>?, promise: Promise ->
       try {
         Log.d(TAG, "Enqueuing download: url=${redactCredentials(urlString)}")
 
@@ -137,7 +155,8 @@ class BackgroundDownloaderModule : Module() {
           url = urlString,
           destinationPath = destinationPath,
           itemId = metadata?.get("itemId") as? String,
-          headers = headers
+          headers = headers,
+          sidecars = sidecars.toSidecars()
         )
         val taskId = synchronized(stateLock) { enqueueLocked(download) }
         promise.resolve(taskId)
@@ -148,7 +167,7 @@ class BackgroundDownloaderModule : Module() {
 
     // Starts the download, or resumes it from the checkpoint next to destinationPath. Queued like
     // enqueueDownload.
-    AsyncFunction("enqueueSegmentedDownload") { urlString: String, destinationPath: String, itemRuntimeTicks: Double, metadata: Map<String, Any?>?, headers: Map<String, String>?, promise: Promise ->
+    AsyncFunction("enqueueSegmentedDownload") { urlString: String, destinationPath: String, itemRuntimeTicks: Double, metadata: Map<String, Any?>?, headers: Map<String, String>?, sidecars: List<SidecarRecord>?, promise: Promise ->
       try {
         Log.d(TAG, "Enqueuing segmented download: url=${redactCredentials(urlString)}")
         val download = QueuedDownload(
@@ -156,7 +175,8 @@ class BackgroundDownloaderModule : Module() {
           destinationPath = destinationPath,
           itemId = metadata?.get("itemId") as? String,
           headers = headers,
-          segmentedRuntimeTicks = itemRuntimeTicks.toLong()
+          segmentedRuntimeTicks = itemRuntimeTicks.toLong(),
+          sidecars = sidecars.toSidecars()
         )
         val taskId = synchronized(stateLock) { enqueueLocked(download) }
         promise.resolve(taskId)
@@ -173,6 +193,7 @@ class BackgroundDownloaderModule : Module() {
         val runningTaskId = downloadTasks.entries.firstOrNull { it.value.destinationPath == destinationPath }?.key
         if (runningTaskId != null) {
           downloadTasks.remove(runningTaskId)
+          sidecarJobs.remove(runningTaskId)?.stop()
           processNextInQueueLocked()
           syncServiceLocked()
         }
@@ -187,6 +208,7 @@ class BackgroundDownloaderModule : Module() {
 
       synchronized(stateLock) {
         downloadTasks.remove(taskId)
+        sidecarJobs.remove(taskId)?.stop()
         // Process next item in queue after cancellation
         processNextInQueueLocked()
         syncServiceLocked()
@@ -207,6 +229,7 @@ class BackgroundDownloaderModule : Module() {
       Log.d(TAG, "Cancelling all downloads")
       downloadManager.cancelAllDownloads()
       segmentedEngine.cancelAll()
+      stopSidecarJobs()
       synchronized(stateLock) {
         downloadTasks.clear()
         downloadQueue.clear()
@@ -257,45 +280,87 @@ class BackgroundDownloaderModule : Module() {
     return if (started?.first === download) started.second else -1
   }
 
-  private fun startDownloadLocked(
-    urlString: String,
-    destinationPath: String?,
-    itemId: String?,
-    headers: Map<String, String>? = null,
-    segmentedRuntimeTicks: Long? = null
-  ): Int {
-    val destination = requireNotNull(destinationPath) { "Destination path is required" }
+  private fun startDownloadLocked(download: QueuedDownload): Int {
+    val destination = requireNotNull(download.destinationPath) { "Destination path is required" }
     val taskId = taskIdCounter++
 
     startDownloadService()
 
-    Log.d(TAG, "Starting download: taskId=$taskId, url=${redactCredentials(urlString)}")
+    Log.d(TAG, "Starting download: taskId=$taskId, url=${redactCredentials(download.url)}")
 
-    if (segmentedRuntimeTicks != null) {
-      startSegmentedDownload(taskId, urlString, destination, segmentedRuntimeTicks, headers)
+    val sidecarsFirst = SidecarLogic.beforeVideo(download.sidecars)
+    if (sidecarsFirst.isEmpty()) {
+      startVideoLocked(taskId, download, destination)
     } else {
-      startHttpDownload(taskId, urlString, destination, headers)
+      startSidecarsThenVideoLocked(taskId, download, destination, sidecarsFirst)
     }
 
     // Only a transfer that started is a task: one recorded before a start that then threw was
     // never removed, and the queue waited on it until the app was restarted. The transfer's
     // callbacks need the lock held here, so none of them can miss the task.
     downloadTasks[taskId] = DownloadTaskInfo(
-      url = urlString,
+      url = download.url,
       destinationPath = destination,
-      itemId = itemId,
-      headers = headers
+      itemId = download.itemId,
+      headers = download.headers,
+      sidecars = download.sidecars
     )
     syncServiceLocked()
 
     val payload = mutableMapOf<String, Any>(
       "taskId" to taskId,
-      "url" to urlString
+      "url" to download.url
     )
-    itemId?.let { payload["itemId"] = it }
+    download.itemId?.let { payload["itemId"] = it }
     sendEvent("onDownloadStarted", payload)
 
     return taskId
+  }
+
+  private fun startVideoLocked(taskId: Int, download: QueuedDownload, destination: String) {
+    val runtimeTicks = download.segmentedRuntimeTicks
+    if (runtimeTicks != null) {
+      startSegmentedDownload(taskId, download.url, destination, runtimeTicks, download.headers)
+    } else {
+      startHttpDownload(taskId, download.url, destination, download.headers)
+    }
+  }
+
+  /** The video waits for the subtitles; a required one that does not arrive ends the task. */
+  private fun startSidecarsThenVideoLocked(
+    taskId: Int,
+    download: QueuedDownload,
+    destination: String,
+    sidecars: List<Sidecar>
+  ) {
+    val job = newSidecarJob()
+    sidecarJobs[taskId] = job
+    Thread({
+      when (val run = job.download(sidecars)) {
+        is SidecarRun.Stopped -> Log.d(TAG, "Sidecars stopped: taskId=$taskId")
+        is SidecarRun.Failed -> handleError(taskId, run.message, run.code)
+        is SidecarRun.Done -> synchronized(stateLock) {
+          // Cancelled while its sidecars were fetched.
+          if (downloadTasks[taskId] == null || sidecarJobs[taskId] !== job) return@synchronized
+          sidecarJobs.remove(taskId)
+          try {
+            startVideoLocked(taskId, download, destination)
+          } catch (e: Exception) {
+            handleError(taskId, redactCredentials("Download could not start: $e"))
+          }
+        }
+      }
+    }, "Sidecars-$taskId").start()
+  }
+
+  private fun newSidecarJob() =
+    SidecarJob(downloadManager.client, context.getSystemService(ConnectivityManager::class.java))
+
+  private fun stopSidecarJobs() {
+    synchronized(stateLock) {
+      sidecarJobs.values.forEach { it.stop() }
+      sidecarJobs.clear()
+    }
   }
 
   private fun startHttpDownload(taskId: Int, url: String, destinationPath: String, headers: Map<String, String>?) {
@@ -328,9 +393,7 @@ class BackgroundDownloaderModule : Module() {
 
   private fun tryStartLocked(download: QueuedDownload): QueueStart =
     try {
-      QueueStart.Started(
-        startDownloadLocked(download.url, download.destinationPath, download.itemId, download.headers, download.segmentedRuntimeTicks)
-      )
+      QueueStart.Started(startDownloadLocked(download))
     } catch (e: Exception) {
       if (isBackgroundStartRefusal(e)) {
         val message = "Download of item ${download.itemId} waits for the app to return to the foreground: " +
@@ -403,6 +466,30 @@ class BackgroundDownloaderModule : Module() {
 
   private fun handleDownloadComplete(taskId: Int, filePath: String) {
     val taskInfo = synchronized(stateLock) { downloadTasks[taskId] }
+    val sidecarsAfter = taskInfo?.let { SidecarLogic.afterVideo(it.sidecars) }.orEmpty()
+    if (sidecarsAfter.isEmpty()) return reportComplete(taskId, filePath)
+
+    val job = newSidecarJob()
+    synchronized(stateLock) {
+      if (downloadTasks[taskId] == null) return reportComplete(taskId, filePath)
+      sidecarJobs[taskId] = job
+    }
+    Thread({
+      // Optional sidecars only: the download is complete whatever came of them.
+      if (job.download(sidecarsAfter) is SidecarRun.Stopped) {
+        Log.d(TAG, "Sidecars after the video stopped: taskId=$taskId")
+        // A cancel took the task: its video is a leftover. A shutdown keeps it for the next run.
+        if (synchronized(stateLock) { downloadTasks[taskId] } != null) return@Thread
+      }
+      reportComplete(taskId, filePath)
+    }, "Sidecars-$taskId").start()
+  }
+
+  private fun reportComplete(taskId: Int, filePath: String) {
+    val taskInfo = synchronized(stateLock) {
+      sidecarJobs.remove(taskId)
+      downloadTasks[taskId]
+    }
 
     if (taskInfo == null) {
       // Only a cancel removes the task info of a running transfer, so this one finished while
@@ -432,7 +519,8 @@ class BackgroundDownloaderModule : Module() {
     }
   }
 
-  private fun handleError(taskId: Int, error: String) {
+  /** @param code machine-readable reason, for the errors JS tells the user about in its own words */
+  private fun handleError(taskId: Int, error: String, code: String? = null) {
     val taskInfo = synchronized(stateLock) { downloadTasks[taskId] }
 
     Log.e(TAG, "Download error: taskId=$taskId, error=$error")
@@ -442,10 +530,12 @@ class BackgroundDownloaderModule : Module() {
       "error" to error
     )
     taskInfo?.itemId?.let { payload["itemId"] = it }
+    code?.let { payload["code"] = it }
     sendEvent("onDownloadError", payload)
 
     synchronized(stateLock) {
       downloadTasks.remove(taskId)
+      sidecarJobs.remove(taskId)
       // Process next item in queue even on error
       processNextInQueueLocked()
       syncServiceLocked()

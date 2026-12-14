@@ -4,7 +4,7 @@ import { useCallback } from "react";
 
 /**
  * A confirmed download that has no card yet: its item is still being fetched again, its stream
- * negotiated and its sidecars written, which takes seconds on a slow server.
+ * negotiated and, on iOS, its sidecars written, which takes seconds on a slow server.
  *
  * The object itself is the token. A cancel takes it out, and a new confirmation of the same item
  * makes a new one, so a preparation that finds itself gone knows it was cancelled.

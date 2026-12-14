@@ -1,6 +1,10 @@
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import type { ActiveDownload } from "@/modules";
+import { makeApi } from "@/test-utils/jellyfinApi";
 import type { JobStatus } from "../types";
+import type { useDownloadReconciliation } from "./useDownloadReconciliation";
+
+type ReconciliationProps = Parameters<typeof useDownloadReconciliation>[0];
 
 // Native is the boundary; the pending records, the downloads database and the file checks run
 // for real over the MMKV and file-system doubles.
@@ -91,7 +95,11 @@ const segmentedRecord = {
   itemRuntimeTicks: RUNTIME_TICKS,
 };
 
-const reconcile = async (modules: Modules, active: ActiveDownload[] = []) => {
+const reconcile = async (
+  modules: Modules,
+  active: ActiveDownload[] = [],
+  { api = null, onFinalized }: Partial<ReconciliationProps> = {},
+) => {
   mockDownloader.getActiveDownloads.mockResolvedValue(active);
   let processes: JobStatus[] = [];
   const setProcesses = jest.fn(
@@ -100,7 +108,7 @@ const reconcile = async (modules: Modules, active: ActiveDownload[] = []) => {
     },
   );
   await modules.rtl.renderHook(() =>
-    modules.hook.useDownloadReconciliation({ setProcesses }),
+    modules.hook.useDownloadReconciliation({ setProcesses, api, onFinalized }),
   );
   await modules.rtl.waitFor(() =>
     expect(mockDownloader.getActiveDownloads).toHaveBeenCalled(),
@@ -140,6 +148,7 @@ describe("a segmented download the app was killed during", () => {
       RUNTIME_TICKS,
       metadata,
       undefined,
+      [],
     );
     expect(modules.files.fakeFiles.deleted()).toEqual([]);
     expect(processes()).toEqual([
@@ -254,6 +263,7 @@ describe("an original download the app was killed during", () => {
       "/documents/show_s01e01.mp4",
       metadata,
       undefined,
+      [],
     );
     expect(modules.files.fakeFiles.deleted()).toEqual([]);
   });
@@ -267,6 +277,79 @@ describe("an original download the app was killed during", () => {
 
     expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
     expect(modules.pending.getPendingDownload("item-1")).toBeUndefined();
+  });
+});
+
+describe("a download whose native job fetches its sidecars", () => {
+  const DOWNLOAD_URL = "https://jellyfin.example/Items/item-1/Download";
+  const sidecarRecord = {
+    ...segmentedRecord,
+    inputUrl: DOWNLOAD_URL,
+    videoFileName: "show_s01e01.mp4",
+    segmented: false,
+    sidecars: [
+      {
+        url: "https://jellyfin.example.com/Videos/item-1/Subtitles/2/0/Stream.srt",
+        path: "show_s01e01_subtitle_2.srt",
+        kind: "subtitle" as const,
+        required: true,
+        jellyfinAuth: true,
+        streamIndex: 2,
+      },
+    ],
+  };
+
+  // Native reports a job started before its subtitles, so a kill while they were fetched left a
+  // started download with no partial video, which used to be dropped as lost.
+  it("is enqueued again with its sidecars and the session's credentials when the app was killed before its video", async () => {
+    const modules = launch();
+    modules.pending.savePendingDownload(sidecarRecord);
+
+    await reconcile(modules, [], { api: makeApi() });
+
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledWith(
+      DOWNLOAD_URL,
+      "/documents/show_s01e01.mp4",
+      metadata,
+      undefined,
+      [
+        {
+          url: sidecarRecord.sidecars[0].url,
+          destinationPath: "/documents/show_s01e01_subtitle_2.srt",
+          kind: "subtitle",
+          required: true,
+          headers: {
+            Authorization:
+              'MediaBrowser DeviceId="device-1", Token="SECRET_TOKEN"',
+          },
+        },
+      ],
+    );
+    expect(modules.pending.getPendingDownload("item-1")).toBeDefined();
+  });
+
+  it("is handed on once it is finalized from disk", async () => {
+    const onFinalized = jest.fn();
+    const modules = launch();
+    modules.pending.savePendingDownload(sidecarRecord);
+    modules.files.fakeFiles.add("file:///documents/show_s01e01.mp4");
+    // The file double models no sizes, and an empty file is not a finished one.
+    const { File } = modules.files.fileSystemModule;
+    Object.defineProperty(File.prototype, "size", {
+      configurable: true,
+      get: () => 1,
+    });
+
+    try {
+      await reconcile(modules, [], { onFinalized });
+    } finally {
+      Reflect.deleteProperty(File.prototype, "size");
+    }
+
+    expect(onFinalized).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: "item-1" }),
+    );
+    expect(modules.database.getDownloadedItemById("item-1")).toBeDefined();
   });
 });
 
@@ -292,7 +375,7 @@ describe("back in the foreground on Android", () => {
       current = updater(current);
     };
     await modules.rtl.renderHook(() =>
-      modules.hook.useDownloadReconciliation({ setProcesses }),
+      modules.hook.useDownloadReconciliation({ setProcesses, api: null }),
     );
     const processes = () => current;
     const onChange = addListener.mock.calls.at(-1)?.[1];
@@ -319,6 +402,7 @@ describe("back in the foreground on Android", () => {
       "/documents/show_s01e01.mp4",
       metadata,
       undefined,
+      [],
     );
   });
 

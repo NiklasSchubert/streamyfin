@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner-native";
 import {
+  DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE,
   DOWNLOAD_FAILURE_TOAST_DURATION_MS,
   FAILED_DOWNLOAD_CARD_REMOVAL_DELAY_MS,
 } from "@/constants/Downloads";
@@ -18,6 +19,7 @@ import { getHeadersForUrl } from "@/utils/customHeaders";
 import { logAndCaptureError, writeToLog } from "@/utils/log";
 import {
   classifyDownloadError,
+  type DownloadFailureReason,
   downloadFailureReason,
 } from "../downloadErrors";
 import {
@@ -31,6 +33,7 @@ import {
 import {
   finalizePendingDownload,
   getPendingDownload,
+  type PendingDownload,
   removePendingDownload,
   updatePendingDownload,
 } from "../pendingDownloads";
@@ -53,6 +56,22 @@ interface UseDownloadEventHandlersProps {
   removeProcess: (id: string) => void;
   onSuccess?: () => void;
   onDataChange?: () => void;
+  /** A download was written to the downloads database from its record. */
+  onFinalized?: (record: PendingDownload) => void;
+}
+
+/** Why the download failed, as the user is told. */
+function failureReason(
+  event: DownloadErrorEvent,
+  record: PendingDownload,
+): DownloadFailureReason {
+  if (event.code === DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE) {
+    return { kind: "subtitle_unavailable" };
+  }
+  return downloadFailureReason(
+    String(event.error),
+    !!record.mediaSource.TranscodingUrl,
+  );
 }
 
 /**
@@ -70,6 +89,7 @@ export function useDownloadEventHandlers({
   removeProcess,
   onSuccess,
   onDataChange,
+  onFinalized,
 }: UseDownloadEventHandlersProps) {
   const { t } = useTranslation();
 
@@ -249,6 +269,7 @@ export function useDownloadEventHandlers({
             videoFileSize,
             process?.isTranscoding,
           );
+          onFinalized?.(record);
 
           updateProcess(itemId, {
             status: "completed",
@@ -288,7 +309,15 @@ export function useDownloadEventHandlers({
     );
 
     return () => completeSub.remove();
-  }, [processes, updateProcess, removeProcess, onSuccess, onDataChange, t]);
+  }, [
+    processes,
+    updateProcess,
+    removeProcess,
+    onSuccess,
+    onDataChange,
+    onFinalized,
+    t,
+  ]);
 
   // Handle download error events
   useEffect(() => {
@@ -308,9 +337,14 @@ export function useDownloadEventHandlers({
         // User-environment failures stay in the local log; the rest is
         // reported once per distinct error per session, however many queued
         // items fail the same way. The scrubbers redact any scheme-less
-        // host/IP the native message embeds.
+        // host/IP the native message embeds. The server not sending the
+        // picked subtitle is its own outcome, never the app's defect.
+        const reason = failureReason(event, record);
         const errorClass = classifyDownloadError(String(event.error));
-        if (errorClass.kind === "environment") {
+        if (
+          reason.kind === "subtitle_unavailable" ||
+          errorClass.kind === "environment"
+        ) {
           writeToLog("WARN", "Download failed (user environment)", event.error);
         } else {
           logAndCaptureError("Download failed", errorClass.detail, {
@@ -329,10 +363,7 @@ export function useDownloadEventHandlers({
         const notificationContent = getNotificationContent(
           record.item,
           t,
-          downloadFailureReason(
-            String(event.error),
-            !!record.mediaSource.TranscodingUrl,
-          ),
+          reason,
         );
         const notified = await sendDownloadNotification(
           notificationContent.title,

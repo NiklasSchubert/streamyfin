@@ -4,6 +4,7 @@ import {
   DOWNLOAD_SEGMENTED_CHECKPOINT_SUFFIX,
 } from "@/constants/Downloads";
 import { BackgroundDownloader } from "@/modules";
+import type { DownloadSidecar } from "@/modules/background-downloader";
 import {
   type PendingDownload,
   pendingDownloadFileUri,
@@ -26,8 +27,8 @@ const destinationPathOf = (transfer: VideoTransfer): string =>
   uriToFilePath(pendingDownloadFileUri(transfer));
 
 /**
- * Hands a video to the native queue. A segmented download continues from its checkpoint when
- * one is left.
+ * Hands a video to the native queue, with the sidecars its job fetches (Android). A segmented
+ * download continues from its checkpoint when one is left.
  *
  * @returns the native task id, or -1 while it waits in the queue
  * @throws when a segmented download has no item runtime, or native refuses it
@@ -35,6 +36,7 @@ const destinationPathOf = (transfer: VideoTransfer): string =>
 export async function enqueueVideoTransfer(
   transfer: VideoTransfer,
   headers: Headers,
+  sidecars: DownloadSidecar[] = [],
 ): Promise<number> {
   const destinationPath = destinationPathOf(transfer);
   if (!transfer.segmented) {
@@ -43,6 +45,7 @@ export async function enqueueVideoTransfer(
       destinationPath,
       transfer.activityMetadata,
       headers,
+      sidecars,
     );
   }
   if (transfer.itemRuntimeTicks === undefined) {
@@ -54,6 +57,7 @@ export async function enqueueVideoTransfer(
     transfer.itemRuntimeTicks,
     transfer.activityMetadata,
     headers,
+    sidecars,
   );
 }
 

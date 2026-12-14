@@ -20,6 +20,11 @@ export interface DownloadCompleteEvent {
 export interface DownloadErrorEvent {
   taskId: number;
   error: string;
+  /**
+   * Android: why the job ended, when JS tells the user in its own words.
+   * `DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE` is the picked subtitle not arriving.
+   */
+  code?: string;
   /** Jellyfin item id, echoed from the metadata passed at enqueue time (absent without metadata). */
   itemId?: string;
 }
@@ -35,6 +40,21 @@ export interface DownloadStartedEvent {
 export interface DownloadLogEvent {
   level: "INFO" | "WARN" | "ERROR";
   message: string;
+}
+
+/**
+ * Android: a file the download job fetches beside its video, into `<destinationPath>.part` first.
+ * Subtitles come before the video, the required one first, and trickplay sheets after it; one
+ * already at `destinationPath` is kept. A required one that cannot be fetched ends the job with an
+ * error, before its video; an optional one is left out.
+ */
+export interface DownloadSidecar {
+  url: string;
+  destinationPath: string;
+  kind: "subtitle" | "trickplay";
+  required: boolean;
+  /** Not persisted natively, like the video's. */
+  headers?: Record<string, string>;
 }
 
 export interface ActiveDownload {
@@ -81,6 +101,8 @@ export interface BackgroundDownloaderModuleType {
     destinationPath?: string,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    /** Android only — the iOS module takes four arguments. */
+    sidecars?: DownloadSidecar[],
   ): Promise<number>;
   cancelDownload(taskId: number): void;
   cancelQueuedDownload(url: string): void;
@@ -93,6 +115,7 @@ export interface BackgroundDownloaderModuleType {
     itemRuntimeTicks: number,
     metadata?: DownloadActivityMetadata,
     headers?: Record<string, string>,
+    sidecars?: DownloadSidecar[],
   ): Promise<number>;
   /** Android only — absent from the iOS module. */
   cancelSegmentedDownload?(

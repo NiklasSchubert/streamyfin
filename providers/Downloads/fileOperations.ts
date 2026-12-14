@@ -99,7 +99,14 @@ function deleteSidecars(
   usedElsewhere: Set<string>,
 ): void {
   for (const name of subtitles) {
-    if (!usedElsewhere.has(name)) removeFromDocuments(File, name, "Subtitle");
+    if (usedElsewhere.has(name)) continue;
+    removeFromDocuments(File, name, "Subtitle");
+    // Android's download job stages each subtitle there, and a kill can leave it.
+    removeFromDocuments(
+      File,
+      `${name}${DOWNLOAD_PART_FILE_SUFFIX}`,
+      "Partial subtitle",
+    );
   }
   if (!usedElsewhere.has(trickplay)) {
     removeFromDocuments(Directory, trickplay, "Trickplay directory");

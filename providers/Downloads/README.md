@@ -1,149 +1,48 @@
 # Downloads Module
 
-This module handles all download functionality for the Streamyfin app, including video downloads, subtitles, trickplay images, and cover images.
+The app side of offline downloads: starting, tracking, finishing, cancelling and deleting them.
+The transfers themselves run in `modules/background-downloader` (see its README).
 
-## Architecture
+## A download, from tap to offline copy
 
-The downloads module is structured with a clean separation of concerns:
+1. **Tap** (`components/DownloadItem.tsx`): the item's card shows "preparing" while the server
+   is asked for PlaybackInfo (`getDownloadStreamUrl`, a time limit and a few tries). Nothing else
+   is waited for.
+2. **Start** (`hooks/useDownloadOperations.ts`, `startBackgroundDownload`):
+   - **Android**: the subtitles and trickplay sheets are only planned (`sidecars.ts`): where each
+     goes, from the name builders in `utils.ts`, and where it comes from. The media source points
+     at the planned local subtitles. The pending record is saved and the job enqueued at once,
+     with its sidecars and their headers (`toNativeSidecars`); the native job fetches them under
+     its foreground service. The cover, series image and media segments are fetched after the
+     enqueue (`fetchSupplementaryAssets`) and land on the record, or on the finished download.
+   - **iOS**: subtitles (the picked one first and required), trickplay sheets, segments and
+     images are fetched in JS (`additionalDownloads.ts`) before the video is enqueued.
+3. **Pending record** (`pendingDownloads.ts`, MMKV): everything the finished download needs, so
+   it survives the JS runtime. Headers are never stored; they are resolved again on every
+   enqueue.
+4. **Events** (`hooks/useDownloadEventHandlers.ts`): matched by the `itemId` native echoes.
+   On completion the record becomes a `DownloadedItem` (`finalizePendingDownload`); on Android
+   what the job could not fetch is left out of it, read from disk (`sidecarsOnDisk`). A failure
+   tells the user why (`downloadErrors.ts`, `notifications.ts`); a required subtitle the server
+   did not send has its own code and sentence.
+5. **Reconciliation** (`hooks/useDownloadReconciliation.ts`): at launch, and on Android back in
+   the foreground, the records are settled against native: still running, finished while JS was
+   dead, or enqueued again (a segmented checkpoint, a partial file, or an Android job with
+   sidecars, which keeps what an earlier run fetched).
+6. **Delete and cancel** (`fileOperations.ts`): the names are rebuilt from the item, never read
+   from stored URLs, and files another download shares are kept.
 
-### Core Files
+## Files
 
-- **`database.ts`** - Pure functions for MMKV database operations
-- **`fileOperations.ts`** - Pure functions for file system operations
-- **`utils.ts`** - Pure utility functions (filename generation, URI conversion)
-- **`additionalDownloads.ts`** - Pure functions for downloading additional assets
-- **`notifications.ts`** - Pure functions for notification handling
-- **`types.ts`** - TypeScript type definitions
-
-### Hooks
-
-- **`useDownloadOperations.ts`** - Hook providing download operations (start, cancel, delete)
-- **`useDownloadEventHandlers.ts`** - Hook setting up native download event listeners
-
-### Main Provider
-
-- **`DownloadProvider.tsx`** - React context provider that orchestrates all download functionality
-
-## Features
-
-### Video Downloads
-- Background download support using native module
-- Progress tracking and reporting
-- Pause/resume capability (future enhancement)
-- Download queue management
-
-### Additional Assets (Automatic)
-When a video download completes, the following are automatically downloaded:
-
-1. **Trickplay Images** - Preview thumbnail sheets for video scrubbing
-2. **Subtitles** - External subtitle files (for non-transcoded content)
-3. **Cover Images** - Primary item images and series images
-4. **Segments** - Intro and credit skip timestamps
-
-### File Management
-- Automatic cleanup of all associated files (video, subtitles, trickplay)
-- Size calculation including all assets
-- Batch delete operations
-
-## Implementation Details
-
-### Pure Functions
-All core logic is implemented as pure functions that:
-- Take explicit parameters
-- Return explicit values
-- Have no side effects
-- Are easily testable
-
-### Imperative Design
-The module uses imperative function calls rather than reactive patterns:
-- Direct function invocation
-- Explicit error handling
-- Clear control flow
-- Minimal side effects
-
-### Storage
-- **MMKV** - Used for persistent database storage
-- **expo-file-system** - Used for file operations
-- **Native module** - Used for background downloads
-
-## Usage
-
-```typescript
-import { useDownload } from '@/providers/DownloadProvider';
-
-function MyComponent() {
-  const {
-    startBackgroundDownload,
-    cancelDownload,
-    deleteFile,
-    getDownloadedItems,
-    processes,
-  } = useDownload();
-
-  // Start a download
-  await startBackgroundDownload(url, item, mediaSource, bitrate);
-
-  // Cancel a download
-  await cancelDownload(itemId);
-
-  // Delete a download
-  await deleteFile(itemId);
-
-  // Get all downloads
-  const items = getDownloadedItems();
-}
-```
-
-## Event Flow
-
-1. **Start Download**
-   - Pre-download cover images
-   - Start video download via native module
-   - Track progress via event listeners
-
-2. **Download Progress**
-   - Native module emits progress events
-   - React state updated with progress percentage
-   - UI reflects current download state
-
-3. **Download Complete**
-   - Video file saved to disk
-   - Additional assets downloaded in parallel:
-     - Trickplay images
-     - Subtitles (if applicable)
-     - Segments data
-   - Item saved to database
-   - Notification sent
-   - Process removed from queue
-
-4. **Delete**
-   - Item removed from database
-   - All associated files deleted:
-     - Video file
-     - Subtitle files
-     - Trickplay directory
-
-## File Structure
-
-```
-providers/Downloads/
-├── additionalDownloads.ts    # Trickplay, subtitles, cover images
-├── database.ts                # MMKV operations
-├── fileOperations.ts          # File system operations
-├── notifications.ts           # Notification helpers
-├── types.ts                   # TypeScript types
-├── utils.ts                   # Utility functions
-├── index.ts                   # Module exports
-├── hooks/
-│   ├── useDownloadEventHandlers.ts
-│   └── useDownloadOperations.ts
-└── README.md                  # This file
-```
-
-## Future Enhancements
-
-- Background download scheduling
-- Network condition awareness
-- Download priority management
-- Automatic cleanup of old downloads
-- Series season download management
+| File | Holds |
+| --- | --- |
+| `additionalDownloads.ts` | Sidecars fetched in JS (iOS), images and segments (both) |
+| `sidecars.ts` | The sidecars of an Android job: plan, headers for native, what arrived |
+| `pendingDownloads.ts` | The pending record and its finalization |
+| `videoTransfer.ts` | Enqueue, cancel and resume of the native transfer |
+| `segmentedDownload.ts` | HLS transcodes fetched segment by segment (Android) |
+| `database.ts` | The downloads database in MMKV |
+| `fileOperations.ts` | Cleanup and sizes |
+| `downloadErrors.ts`, `notifications.ts` | What a failure is and how it is told |
+| `liveActivity.ts` | The iOS Live Activity payload |
+| `utils.ts` | File name builders |

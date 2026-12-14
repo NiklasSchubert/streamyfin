@@ -27,9 +27,12 @@ jest.mock("@/modules", () => ({
   },
 }));
 const mockDownloadAdditionalAssets = jest.fn();
+const mockFetchSupplementaryAssets = jest.fn();
 jest.mock("../additionalDownloads", () => ({
   downloadAdditionalAssets: (...args: unknown[]) =>
     mockDownloadAdditionalAssets(...args),
+  fetchSupplementaryAssets: (...args: unknown[]) =>
+    mockFetchSupplementaryAssets(...args),
   RequiredSubtitleUnavailableError: jest.requireActual("../additionalDownloads")
     .RequiredSubtitleUnavailableError,
 }));
@@ -49,9 +52,12 @@ jest.mock("@/utils/customHeaders", () =>
   jest.requireActual("@/test-utils/customHeaders").customHeadersModule(),
 );
 
+import { Platform } from "react-native";
 import { toast } from "sonner-native";
 import { RequiredSubtitleUnavailableError } from "../additionalDownloads";
+import { clearAllDownloadedItems, getDownloadedItemById } from "../database";
 import {
+  finalizePendingDownload,
   getPendingDownload,
   removePendingDownload,
   savePendingDownload,
@@ -97,7 +103,9 @@ const mediaSource: MediaSourceInfo = {
 const url = "https://jellyfin.example/Items/item-1/Download";
 const maxBitrate = { key: "Max", value: undefined };
 
-const renderOperations = async () => {
+const renderOperations = async (
+  api: object = { basePath: "https://jellyfin.example" },
+) => {
   let processes: JobStatus[] = [];
   const removeProcess = jest.fn((id: string) => {
     processes = processes.filter((p) => p.id !== id);
@@ -112,7 +120,7 @@ const renderOperations = async () => {
       processes: [],
       setProcesses,
       removeProcess,
-      api: { basePath: "https://jellyfin.example" },
+      api,
       authHeader: "token",
     }),
   );
@@ -151,6 +159,7 @@ beforeEach(() => {
   mockDownloader.enqueueSegmentedDownload.mockResolvedValue(7);
   mockBuildDownloadActivityMetadata.mockResolvedValue(undefined);
   mockDownloadAdditionalAssets.mockImplementation(async () => writeSidecars());
+  mockFetchSupplementaryAssets.mockResolvedValue(undefined);
   jest.spyOn(console, "log").mockImplementation(() => {});
   jest.spyOn(console, "warn").mockImplementation(() => {});
   jest.spyOn(console, "error").mockImplementation(() => {});
@@ -600,6 +609,7 @@ describe("startBackgroundDownload", () => {
       17_452_160_000,
       expect.objectContaining({ itemId: "item-1" }),
       undefined,
+      [],
     );
     expect(getPendingDownload("item-1")).toMatchObject({
       videoFileName: "show_s01e01.ts",
@@ -666,8 +676,8 @@ describe("startBackgroundDownload", () => {
       );
       const { operations, getProcesses } = await renderOperations();
 
-      await expect(
-        act(() =>
+      await act(async () => {
+        await expect(
           operations.startBackgroundDownload(
             url,
             item,
@@ -676,8 +686,8 @@ describe("startBackgroundDownload", () => {
             1,
             2,
           ),
-        ),
-      ).rejects.toBeInstanceOf(RequiredSubtitleUnavailableError);
+        ).rejects.toBeInstanceOf(RequiredSubtitleUnavailableError);
+      });
 
       expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
       expect(getPendingDownload("item-1")).toBeUndefined();
@@ -809,6 +819,128 @@ describe("startBackgroundDownload", () => {
       status: "downloading",
       startTime: startedAt,
     });
+  });
+});
+
+describe("startBackgroundDownload on Android", () => {
+  const api = {
+    basePath: "https://jellyfin.example",
+    accessToken: "SECRET_TOKEN",
+    deviceInfo: { id: "device-1" },
+  };
+  const serverSubtitle = {
+    Type: "Subtitle" as const,
+    DeliveryMethod: "External" as const,
+    DeliveryUrl: "/Videos/item-1/item-1/Subtitles/2/0/Stream.subrip",
+    Index: 2,
+    Codec: "subrip",
+  };
+  const serverSource: MediaSourceInfo = { MediaStreams: [serverSubtitle] };
+  const introSegments = [{ startTime: 0, endTime: 60, text: "Intro" }];
+
+  const start = async () => {
+    const { operations } = await renderOperations(api);
+    await act(() =>
+      operations.startBackgroundDownload(
+        url,
+        item,
+        serverSource,
+        maxBitrate,
+        1,
+        2,
+      ),
+    );
+  };
+
+  beforeEach(() => {
+    jest.replaceProperty(Platform, "OS", "android");
+  });
+
+  // The downloads database keeps its own copy beside MMKV.
+  afterEach(() => clearAllDownloadedItems());
+
+  // On airport Wi-Fi the subtitles were fetched in JS before the enqueue, kept only in memory and
+  // with no foreground service, and the download died in "preparing".
+  it("hands the subtitles to the native job at once instead of fetching them", async () => {
+    await start();
+
+    expect(mockDownloadAdditionalAssets).not.toHaveBeenCalled();
+    expect(fakeFiles.downloads()).toEqual([]);
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledWith(
+      url,
+      "/documents/show_s01e01.mp4",
+      expect.objectContaining({ itemId: "item-1" }),
+      undefined,
+      [
+        {
+          url: "https://jellyfin.example/Videos/item-1/item-1/Subtitles/2/0/Stream.subrip",
+          destinationPath: "/documents/show_s01e01_subtitle_2.subrip",
+          kind: "subtitle",
+          required: true,
+          headers: {
+            Authorization:
+              'MediaBrowser DeviceId="device-1", Token="SECRET_TOKEN"',
+          },
+        },
+      ],
+    );
+  });
+
+  // The record is what a later launch enqueues the job again from, and MMKV is not a keychain.
+  it("records where the sidecars go without the session's token", async () => {
+    await start();
+
+    const record = getPendingDownload("item-1");
+    expect(record?.sidecars).toEqual([
+      expect.objectContaining({
+        path: "show_s01e01_subtitle_2.subrip",
+        jellyfinAuth: true,
+      }),
+    ]);
+    expect(JSON.stringify(record?.sidecars)).not.toContain("SECRET_TOKEN");
+    expect(record?.mediaSource.MediaStreams?.[0].DeliveryUrl).toBe(
+      `${DOCUMENTS}/show_s01e01_subtitle_2.subrip`,
+    );
+  });
+
+  it("asks for the media segments after the enqueue and keeps them on the record", async () => {
+    mockFetchSupplementaryAssets.mockResolvedValue({ introSegments });
+
+    await start();
+
+    expect(
+      mockFetchSupplementaryAssets.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      mockDownloader.enqueueDownload.mock.invocationCallOrder[0],
+    );
+    expect(getPendingDownload("item-1")).toMatchObject({
+      introSegments,
+      segmentsPending: false,
+    });
+  });
+
+  it("does not hold the download back for its media segments", async () => {
+    mockFetchSupplementaryAssets.mockReturnValue(new Promise(() => {}));
+
+    await start();
+
+    expect(mockDownloader.enqueueDownload).toHaveBeenCalledTimes(1);
+    expect(getPendingDownload("item-1")?.segmentsPending).toBe(true);
+  });
+
+  it("puts segments that came back after the download finished on the finished download", async () => {
+    const segments = hold<{ introSegments: typeof introSegments }>();
+    mockFetchSupplementaryAssets.mockReturnValue(segments.promise);
+    await start();
+    const record = getPendingDownload("item-1");
+    if (!record) throw new Error("no record");
+    finalizePendingDownload(record, 1);
+
+    await act(async () => segments.release({ introSegments }));
+
+    expect(getDownloadedItemById("item-1")?.introSegments).toEqual(
+      introSegments,
+    );
   });
 });
 

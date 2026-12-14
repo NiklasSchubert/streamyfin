@@ -24,6 +24,14 @@ import {
 const RUNTIME_TICKS = 17_452_160_000;
 const HEADERS = { "X-Gateway": "secret" };
 const metadata = { itemId: "item-1", title: "", subtitle: "", labels: {} };
+const SIDECARS = [
+  {
+    url: "https://jellyfin.example/Videos/item-1/Subtitles/2/0/Stream.srt",
+    destinationPath: "/documents/show_s01e01_subtitle_2.srt",
+    kind: "subtitle" as const,
+    required: true,
+  },
+];
 
 const original: VideoTransfer = {
   inputUrl: "https://jellyfin.example/Items/item-1/Download",
@@ -48,21 +56,22 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe("enqueueVideoTransfer", () => {
-  it("hands an original file to the progressive download", async () => {
-    expect(await enqueueVideoTransfer(original, HEADERS)).toBe(7);
+  it("hands an original file to the progressive download, with its sidecars", async () => {
+    expect(await enqueueVideoTransfer(original, HEADERS, SIDECARS)).toBe(7);
 
     expect(mockDownloader.enqueueDownload).toHaveBeenCalledWith(
       original.inputUrl,
       "/documents/show_s01e01.mp4",
       metadata,
       HEADERS,
+      SIDECARS,
     );
     expect(mockDownloader.enqueueSegmentedDownload).not.toHaveBeenCalled();
   });
 
   // enqueueDownload would save the playlist text as the video.
   it("hands a segmented transcode to the segmented engine with its runtime", async () => {
-    expect(await enqueueVideoTransfer(segmented, HEADERS)).toBe(8);
+    expect(await enqueueVideoTransfer(segmented, HEADERS, SIDECARS)).toBe(8);
 
     expect(mockDownloader.enqueueSegmentedDownload).toHaveBeenCalledWith(
       segmented.inputUrl,
@@ -70,6 +79,7 @@ describe("enqueueVideoTransfer", () => {
       RUNTIME_TICKS,
       metadata,
       HEADERS,
+      SIDECARS,
     );
     expect(mockDownloader.enqueueDownload).not.toHaveBeenCalled();
   });

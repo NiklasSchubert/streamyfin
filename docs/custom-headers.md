@@ -71,7 +71,8 @@ them.
 | Auto quality speed tests | `detectBitrate` (`utils/jellyfin/bitrateTest.ts`), which times the body with `expo/fetch` |
 | Now Playing artwork (iOS) | `nowPlayingMetadata.artworkHeaders` |
 | Video downloads | `BackgroundDownloader.enqueueDownload(..., headers)` |
-| Trickplay, subtitles, posters | `File.downloadFileAsync(..., optionsWithOptionalHeaders(...))` |
+| Trickplay, subtitles (Android) | each sidecar's `headers` in `BackgroundDownloader.enqueueDownload` (`toNativeSidecars`) |
+| Trickplay, subtitles (iOS), posters | `File.downloadFileAsync(..., optionsWithOptionalHeaders(...))` |
 | Music streams and artwork | `itemToTrack` (TrackPlayer) |
 | Seerr / Streamystats / Marlin | `getIntegrationHeaders(key)` |
 
@@ -106,7 +107,8 @@ them.
   downloader persists its queue to an App Group container, which is not
   encrypted; writing credentials there would undo the SecureStore protection.
   `useDownloadReconciliation` supplies them again on startup — a download still
-  waiting in the native queue is cancelled and re-queued with its headers. A
+  waiting in the native queue is cancelled and re-queued with its headers, and
+  an Android job's sidecars get theirs, the session's `Authorization` included. A
   transfer that native already restarted keeps the request URLSession stored
   for it, so it is unaffected.
 - **The system browser sends none.** *Log in with SSO / Passkey* opens

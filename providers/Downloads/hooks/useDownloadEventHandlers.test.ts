@@ -10,7 +10,7 @@ import type {
 } from "@/modules";
 import { DOCUMENTS, fakeFiles } from "@/test-utils/fileSystem";
 import { clearMmkv } from "@/test-utils/mmkv";
-import { writeToLog } from "@/utils/log";
+import { logAndCaptureError, writeToLog } from "@/utils/log";
 
 // The pending records and the downloads database are real, over the MMKV double: together they
 // are what says whether a completed file belongs to anything.
@@ -61,6 +61,7 @@ const mockToastError = jest.mocked(toast.error);
 const mockToastDismiss = jest.mocked(toast.dismiss);
 
 import {
+  DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE,
   DOWNLOAD_FAILURE_TOAST_DURATION_MS,
   FAILED_DOWNLOAD_CARD_REMOVAL_DELAY_MS,
 } from "@/constants/Downloads";
@@ -121,13 +122,19 @@ const listenerFor = async <K extends keyof typeof mockListeners>(
   {
     processes = [],
     updateProcess = jest.fn(),
-  }: { processes?: JobStatus[]; updateProcess?: jest.Mock } = {},
+    onFinalized,
+  }: {
+    processes?: JobStatus[];
+    updateProcess?: jest.Mock;
+    onFinalized?: jest.Mock;
+  } = {},
 ) => {
   await renderHook(() =>
     useDownloadEventHandlers({
       processes,
       updateProcess,
       removeProcess,
+      onFinalized,
     }),
   );
   const listener = mockListeners[name];
@@ -223,6 +230,29 @@ describe("a completed download whose record waits on another task", () => {
   });
 });
 
+describe("a completed download", () => {
+  // Its media segments may not have come back before it finished, or died with the app.
+  it("hands its record on once it is in the downloads database", async () => {
+    fakeFiles.add(VIDEO);
+    savePendingDownload({ ...record, segmentsPending: true });
+    let wasInDatabase = false;
+    const onFinalized = jest.fn(() => {
+      wasInDatabase = !!getDownloadedItemById("item-1");
+    });
+    jest.useFakeTimers();
+    const listener = await listenerFor("complete", jest.fn(), { onFinalized });
+
+    await listener(completed);
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+
+    expect(onFinalized).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: "item-1", segmentsPending: true }),
+    );
+    expect(wasInDatabase).toBe(true);
+  });
+});
+
 describe("a download that starts", () => {
   // A cancel of a queued download only has the queue to try. When native had just taken the
   // download out of it, the cancel found nothing, the record went, and the transfer ran to the
@@ -306,6 +336,30 @@ describe("a download that fails", () => {
       item,
       expect.any(Function),
       { kind: "conversion" },
+    );
+  });
+
+  // The Android job fetches the picked subtitle before its video and ends without it, as a start
+  // in JS did.
+  it("tells the user the server did not send the picked subtitle, and reports nothing", async () => {
+    savePendingDownload(record);
+    const error = await listenerFor("error");
+
+    await error({
+      ...failed("Server refused the file (HTTP 404)"),
+      code: DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE,
+    });
+
+    expect(mockGetNotificationContent).toHaveBeenCalledWith(
+      item,
+      expect.any(Function),
+      { kind: "subtitle_unavailable" },
+    );
+    expect(logAndCaptureError).not.toHaveBeenCalled();
+    expect(writeToLog).toHaveBeenCalledWith(
+      "WARN",
+      expect.any(String),
+      "Server refused the file (HTTP 404)",
     );
   });
 

@@ -63,6 +63,16 @@ describe("getNotificationContent", () => {
       body: 'home.downloads.failure.refused {"item":"Pilot - [S01E01] (Lost)","status":404}',
     });
   });
+
+  // Said the same way as when a start in JS could not fetch it.
+  it("says the server did not send the picked subtitle", () => {
+    expect(
+      getNotificationContent(episode, t, { kind: "subtitle_unavailable" }),
+    ).toEqual({
+      title: "home.downloads.toasts.download_failed",
+      body: 'home.downloads.toasts.subtitle_unavailable_for_item {"item":"Pilot"}',
+    });
+  });
 });
 
 describe("sendDownloadNotification", () => {

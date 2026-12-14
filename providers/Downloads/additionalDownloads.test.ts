@@ -85,11 +85,13 @@ import { DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS } from "@/constants/Downloads";
 import { apiAtom } from "@/providers/JellyfinProvider";
 import { makeApi } from "@/test-utils/jellyfinApi";
 import { isExpectedError } from "@/utils/errors";
+import { storage } from "@/utils/mmkv";
 import { store } from "@/utils/store";
 import {
   downloadAdditionalAssets,
   downloadSubtitles,
   downloadTrickplayImages,
+  fetchSupplementaryAssets,
   RequiredSubtitleUnavailableError,
 } from "./additionalDownloads";
 
@@ -510,5 +512,42 @@ describe("downloadAdditionalAssets", () => {
     expect(
       downloads.some((download) => download.url.includes("/Trickplay/320/")),
     ).toBe(false);
+  });
+});
+
+describe("fetchSupplementaryAssets", () => {
+  const item: BaseItemDto = {
+    Id: "item-1",
+    Name: "Some Movie",
+    Type: "Movie",
+    ImageTags: { Primary: "tag" },
+  };
+  const fetch = (saveImageFn: jest.Mock) =>
+    fetchSupplementaryAssets({
+      item,
+      api,
+      saveImageFn,
+      saveSeriesImageFn: async () => {},
+    });
+
+  afterEach(() => storage.remove("item-1"));
+
+  it("saves the cover and hands back the media segments", async () => {
+    const saveImage = jest.fn(async () => {});
+
+    const segments = await fetch(saveImage);
+
+    expect(saveImage).toHaveBeenCalledWith("item-1", expect.any(String));
+    expect(segments).toMatchObject({ introSegments: [], creditSegments: [] });
+  });
+
+  // It runs again when the download is finalized, when its first run may already have saved it.
+  it("keeps a cover already stored", async () => {
+    storage.set("item-1", "c3RvcmVk");
+    const saveImage = jest.fn(async () => {});
+
+    await fetch(saveImage);
+
+    expect(saveImage).not.toHaveBeenCalled();
   });
 });

@@ -1,258 +1,65 @@
 # Background Downloader Module
 
-A native iOS and Android module for downloading large files in the background using `NSURLSession` (iOS) and `DownloadManager` (Android).
-
-## Features
-
-- **Background Downloads**: Downloads continue even when the app is backgrounded or suspended
-- **Progress Tracking**: Real-time progress updates via events
-- **Multiple Downloads**: Support for concurrent downloads
-- **Cancellation**: Cancel individual or all downloads
-- **Custom Destination**: Optionally specify custom file paths
-- **Error Handling**: Comprehensive error reporting
-- **Cross-Platform**: Works on both iOS and Android
-
-## Usage
-
-### Basic Example
-
-```typescript
-import { BackgroundDownloader } from '@/modules';
-
-// Start a download
-const taskId = await BackgroundDownloader.startDownload(
-  'https://example.com/largefile.mp4'
-);
-
-// Listen for progress updates
-const progressSub = BackgroundDownloader.addProgressListener((event) => {
-  console.log(`Progress: ${Math.floor(event.progress * 100)}%`);
-  console.log(`Downloaded: ${event.bytesWritten} / ${event.totalBytes}`);
-});
-
-// Listen for completion
-const completeSub = BackgroundDownloader.addCompleteListener((event) => {
-  console.log('Download complete!');
-  console.log('File saved to:', event.filePath);
-  console.log('Task ID:', event.taskId);
-});
-
-// Listen for errors
-const errorSub = BackgroundDownloader.addErrorListener((event) => {
-  console.error('Download failed:', event.error);
-});
-
-// Cancel a download
-BackgroundDownloader.cancelDownload(taskId);
-
-// Get all active downloads
-const activeDownloads = await BackgroundDownloader.getActiveDownloads();
-
-// Cleanup listeners when done
-progressSub.remove();
-completeSub.remove();
-errorSub.remove();
-```
-
-### Custom Destination Path
-
-```typescript
-import { BackgroundDownloader } from '@/modules';
-import * as FileSystem from 'expo-file-system';
-
-const destinationPath = `${FileSystem.documentDirectory}myfile.mp4`;
-const taskId = await BackgroundDownloader.startDownload(
-  'https://example.com/video.mp4',
-  destinationPath
-);
-```
-
-### Managing Multiple Downloads
-
-```typescript
-import { BackgroundDownloader } from '@/modules';
-
-const downloads = new Map();
-
-async function startMultipleDownloads(urls: string[]) {
-  for (const url of urls) {
-    const taskId = await BackgroundDownloader.startDownload(url);
-    downloads.set(taskId, { url, progress: 0 });
-  }
-}
-
-// Track progress for each download
-const progressSub = BackgroundDownloader.addProgressListener((event) => {
-  const download = downloads.get(event.taskId);
-  if (download) {
-    download.progress = event.progress;
-  }
-});
-
-// Cancel all downloads
-BackgroundDownloader.cancelAllDownloads();
-```
-
-## API Reference
-
-### Methods
-
-#### `startDownload(url: string, destinationPath?: string): Promise<number>`
-
-Starts a new background download.
-
-- **Parameters:**
-  - `url`: The URL of the file to download
-  - `destinationPath`: (Optional) Custom file path for the downloaded file
-- **Returns:** Promise that resolves to the task ID (number)
-
-#### `cancelDownload(taskId: number): void`
-
-Cancels a specific download by task ID.
-
-- **Parameters:**
-  - `taskId`: The task ID returned by `startDownload`
-
-#### `cancelAllDownloads(): void`
-
-Cancels all active downloads.
-
-#### `getActiveDownloads(): Promise<ActiveDownload[]>`
-
-Gets information about all active downloads.
-
-- **Returns:** Promise that resolves to an array of active downloads
-
-### Event Listeners
-
-#### `addProgressListener(listener: (event: DownloadProgressEvent) => void): Subscription`
-
-Listens for download progress updates.
-
-- **Event payload:**
-  - `taskId`: number
-  - `bytesWritten`: number
-  - `totalBytes`: number
-  - `progress`: number (0.0 to 1.0)
-
-#### `addCompleteListener(listener: (event: DownloadCompleteEvent) => void): Subscription`
-
-Listens for download completion.
-
-- **Event payload:**
-  - `taskId`: number
-  - `filePath`: string
-  - `url`: string
-
-#### `addErrorListener(listener: (event: DownloadErrorEvent) => void): Subscription`
-
-Listens for download errors.
-
-- **Event payload:**
-  - `taskId`: number
-  - `error`: string
-
-#### `addStartedListener(listener: (event: DownloadStartedEvent) => void): Subscription`
-
-Listens for download start confirmation.
-
-- **Event payload:**
-  - `taskId`: number
-  - `url`: string
-
-## Types
-
-```typescript
-interface DownloadProgressEvent {
-  taskId: number;
-  bytesWritten: number;
-  totalBytes: number;
-  progress: number;
-}
-
-interface DownloadCompleteEvent {
-  taskId: number;
-  filePath: string;
-  url: string;
-}
-
-interface DownloadErrorEvent {
-  taskId: number;
-  error: string;
-}
-
-interface DownloadStartedEvent {
-  taskId: number;
-  url: string;
-}
-
-interface ActiveDownload {
-  taskId: number;
-  url: string;
-  state: 'running' | 'suspended' | 'canceling' | 'completed' | 'unknown';
-}
-```
-
-## Implementation Details
-
-### iOS Background Downloads
-
-- Uses `NSURLSession` with background configuration
-- Session identifier: `com.fredrikburmester.streamyfin.backgrounddownloader`
-- Downloads continue when app is backgrounded or suspended
-- System may terminate downloads if app is force-quit
-
-### Android Background Downloads
-
-- Uses Android's `DownloadManager` API
-- Downloads are managed by the system and continue in the background
-- Shows download notification in the notification tray
-- Downloads continue even if the app is closed
-- Requires `INTERNET` permission (automatically added by Expo)
-
-### Background Modes
-
-The app's `Info.plist` already includes the required background mode for iOS:
-
-- `UIBackgroundModes`: `["audio", "fetch"]`
-
-### File Storage
-
-**iOS:** By default, downloaded files are saved to the app's Documents directory.
-
-**Android:** By default, files are saved to the app's external files directory (accessible via `FileSystem.documentDirectory` in Expo).
-
-You can specify a custom path using the `destinationPath` parameter on both platforms.
-
-## Building
-
-After adding this module, rebuild the app:
-
-```bash
-# iOS
-npx expo prebuild -p ios
-npx expo run:ios
-
-# Android
-npx expo prebuild -p android
-npx expo run:android
-```
-
-Or install manually:
-
-```bash
-# iOS
-cd ios
-pod install
-cd ..
-
-# Android - prebuild handles everything
-npx expo prebuild -p android
-```
-
-## Notes
-
-- Background downloads may be cancelled if the user force-quits the app (iOS)
-- The OS manages download priority and may pause downloads to save battery
-- Android shows a system notification for ongoing downloads
-- Downloads over cellular are allowed by default on both platforms
+Downloads a video and what goes with it, and keeps going while the app is in the background.
+The app drives it from `providers/Downloads` (see its README); this file describes the native
+side.
+
+## Platforms
+
+**Android** (`android/.../backgrounddownloader/`): one download job at a time, from an
+in-memory queue (`DownloadQueue`), under the `dataSync` foreground service `DownloadService`
+with a wake lock. A job runs in phases:
+
+1. **Subtitles** (`SidecarJob`, decisions in `SidecarLogic`): the required one first, then the
+   others, one at a time: concurrent first requests make Jellyfin's subtitle extraction race with
+   itself. A required subtitle that cannot be fetched ends the job with an error whose `code` is
+   `required_subtitle_unavailable`, and the video is never started. An optional one is left out.
+2. **Video**: an original file through `OkHttpDownloadManager` (`DirectDownloadLogic`), which
+   continues a `.part` file with a range request; an HLS transcode segment by segment through
+   `SegmentedDownloadEngine` (`SegmentedDownloadLogic`), which resumes from its checkpoint.
+3. **Trickplay sheets**: after the video, as they are optional. The job reports complete once
+   they are done.
+
+Every request of a job shares one OkHttp client (30 s connect, 60 s read), waits for a network
+(`NetworkWatcher`), backs off from 1 s doubling to 60 s, and gives up after
+`DirectDownloadLogic.MAX_FAILURES_WITHOUT_PROGRESS` failures in a row that brought nothing new.
+A 4xx answer is final, a 5xx is tried again. A sidecar is written to `<destination>.part` and
+moved into place; one already in place is kept, so a job enqueued again after a kill only
+fetches what is missing.
+
+The queue and the headers live in memory only: after a kill the app enqueues the job again from
+its pending record (`useDownloadReconciliation`).
+
+**iOS** (`ios/`): a background `URLSession` for the video, whose queue survives the app
+(`DownloadTaskStore`), and the download Live Activity. It has no segmented mode and takes no
+sidecars: the app fetches subtitles and trickplay sheets in JS before it enqueues the video.
+
+## API
+
+All of it is in `index.ts`, with the types in `src/BackgroundDownloader.types.ts`.
+
+| Function | What it does |
+| --- | --- |
+| `enqueueDownload(url, destinationPath, metadata, headers, sidecars)` | Queues an original-file download. Resolves to the task id, or `-1` while it waits. `sidecars` is Android only |
+| `enqueueSegmentedDownload(masterUrl, destinationPath, itemRuntimeTicks, metadata, headers, sidecars)` | Android only: queues an HLS transcode, or resumes it from its checkpoint |
+| `cancelDownload(taskId)` | Stops a running job and deletes what it staged |
+| `cancelQueuedDownload(url)` | Takes a waiting job out of the queue |
+| `cancelSegmentedDownload(destinationPath, headers)` | Android only: stops a segmented job, running or not, and its server encodes |
+| `cancelAllDownloads()` | Stops everything |
+| `getActiveDownloads()` | The running job and the queued ones |
+| `setLiveActivityEnabled`, `getLiveActivityDirectory` | iOS only |
+
+`metadata.itemId` is echoed back in every event, which is how the app matches events to its
+downloads. `headers` are the custom proxy headers of a server behind an access gateway; each
+sidecar carries its own (the session's `Authorization` for a subtitle Jellyfin serves). None of
+them is persisted natively.
+
+Events: `onDownloadStarted` (the job began, before its subtitles on Android),
+`onDownloadProgress`, `onDownloadComplete`, `onDownloadError` (with `code` when the app words the
+reason itself) and, Android only, `onDownloadLog` for the app's own log.
+
+## Tests
+
+The pure Kotlin classes (`*Logic`, `DownloadQueue`, `JobLifecycle`, `SidecarJob` against a local
+HTTP server, …) have JUnit tests under `android/src/test`. The JS side is covered by the specs in
+`providers/Downloads`.

@@ -180,6 +180,15 @@ describe("deletePendingDownloadFiles", () => {
     expect(fakeFiles.deleted()).toEqual([SUBTITLE_2]);
   });
 
+  // Android's download job stages a subtitle under `<name>.part`, which a kill leaves behind.
+  it("removes the staging file of a subtitle the native job was fetching", () => {
+    fakeFiles.add(`${SUBTITLE_2}.part`);
+
+    deletePendingDownloadFiles(makeRecord());
+
+    expect(fakeFiles.deleted()).toEqual([`${SUBTITLE_2}.part`]);
+  });
+
   // Subtitle names carry the language now; a download made before that wrote its subtitles under
   // the index alone, and deleting it has to find those too.
   it("removes a subtitle under its name with and without its language", () => {

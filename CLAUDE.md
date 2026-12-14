@@ -292,7 +292,9 @@ PersistQueryClientProvider
 `JotaiProvider` and `ActionSheetProvider` wrap the tree higher up, at the root layout.
 
 **Native modules** in `modules/`: `mpv-player` (the native player and the Cast support, iOS and Android),
-`exoplayer-player`, `background-downloader`, `hero-carousel`, `notification-settings-link`
+`exoplayer-player`, `background-downloader` (on Android one job per download fetches its subtitles,
+video and trickplay sheets under a foreground service; iOS fetches the sidecars in JS),
+`hero-carousel`, `notification-settings-link`
 (the iOS Settings link to the Notifications screen), `system-volume`, `top-shelf-cache`,
 `tv-recommendations`, `tv-search`, `tv-user-profile`, `wifi-ssid`.
 

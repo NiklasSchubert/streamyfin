@@ -1,3 +1,4 @@
+import type { Api } from "@jellyfin/sdk";
 import { File, Paths } from "expo-file-system";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +19,7 @@ import {
   removePendingDownload,
   updatePendingDownload,
 } from "../pendingDownloads";
+import { toNativeSidecars } from "../sidecars";
 import type { JobStatus } from "../types";
 import { getDownloadToastId, isPlainFileName } from "../utils";
 import {
@@ -31,6 +33,10 @@ import { startInFlightIds } from "./useDownloadOperations";
 interface UseDownloadReconciliationProps {
   setProcesses: (updater: (prev: JobStatus[]) => JobStatus[]) => void;
   onDataChange?: () => void;
+  /** Resolves the session's headers of the sidecars a download is enqueued with again. */
+  api: Api | null | undefined;
+  /** A download was written to the downloads database from its record. */
+  onFinalized?: (record: PendingDownload) => void;
 }
 
 // Once per JS runtime, not per provider mount — remounts must not re-enqueue anything.
@@ -67,14 +73,20 @@ function jobFromRecord(
 
 /**
  * Hands a record back to the native queue, with the headers it has to be sent
- * with. Returns whether the record survived — a failed re-enqueue drops it.
+ * with, its sidecars' included. Returns whether the record survived — a failed
+ * re-enqueue drops it.
  */
 async function reEnqueue(
   record: PendingDownload,
-  headers?: Record<string, string>,
+  headers: Record<string, string> | undefined,
+  api: Api | null | undefined,
 ): Promise<boolean> {
   try {
-    const taskId = await enqueueVideoTransfer(record, headers);
+    const taskId = await enqueueVideoTransfer(
+      record,
+      headers,
+      toNativeSidecars(record.sidecars, api),
+    );
     // A task id of the dead runtime would make that task's events look like this one's.
     const restarted: Partial<PendingDownload> =
       taskId === -1
@@ -119,6 +131,8 @@ type ReconcileOptions = UseDownloadReconciliationProps & {
  * - segmented, started or not → re-enqueue; native continues from the checkpoint when there is one,
  *   so a download interrupted by a kill picks up where its data ends
  * - an original file that left a partial file (Android) → re-enqueue; native asks for the rest
+ * - one whose sidecars the native job fetches (Android) → re-enqueue; the job keeps the files an
+ *   earlier run put in place, and starts with the subtitles when it never got past them
  * - started but no task and no file → genuinely lost (e.g. force-quit cancels background
  *   transfers); drop the record
  *
@@ -129,6 +143,8 @@ async function reconcile({
   afterRelaunch,
   setProcesses,
   onDataChange,
+  api,
+  onFinalized,
   onLost,
 }: ReconcileOptions) {
   const pending = getPendingDownloads();
@@ -184,7 +200,7 @@ async function reconcile({
         `[RECONCILE] Re-arming queued download with headers: ${record.item.Name}`,
       );
       BackgroundDownloader.cancelQueuedDownload(record.inputUrl);
-      if (await reEnqueue(record, headers)) {
+      if (await reEnqueue(record, headers, api)) {
         restored.push(jobFromRecord(record, "queued"));
       }
       continue;
@@ -214,19 +230,26 @@ async function reconcile({
         `[RECONCILE] Completed while app was dead: ${record.item.Name}`,
       );
       finalizePendingDownload(record, file.size ?? 0);
+      onFinalized?.(record);
       settled.add(record.itemId);
       onDataChange?.();
       continue;
     }
 
-    const resumes = record.segmented || hasPartialVideo(record);
+    // A job that fetches its own sidecars reports started before its video, so a record of one
+    // that never reached the video looks the same as a transfer lost after it started.
+    const resumes =
+      record.segmented ||
+      hasPartialVideo(record) ||
+      record.sidecars !== undefined;
     if (record.status === "queued" || resumes) {
       // Backstop: native lost the queued item (Android queue dies with the process; on iOS
       // this only fires if the persisted queue failed to restore).
       console.log(
         `[RECONCILE] ${resumes ? "Resuming" : "Re-enqueueing"}: ${record.item.Name}`,
       );
-      if (await reEnqueue(record, getHeadersForUrl(record.inputUrl, {}))) {
+      const headers = getHeadersForUrl(record.inputUrl, {});
+      if (await reEnqueue(record, headers, api)) {
         restored.push(jobFromRecord(record, "queued"));
       } else {
         settled.add(record.itemId);
@@ -259,6 +282,8 @@ async function reconcile({
 export function useDownloadReconciliation({
   setProcesses,
   onDataChange,
+  api,
+  onFinalized,
 }: UseDownloadReconciliationProps) {
   const { t } = useTranslation();
 
@@ -284,7 +309,14 @@ export function useDownloadReconciliation({
       if (isReconciling) return;
       isReconciling = true;
       try {
-        await reconcile({ afterRelaunch, setProcesses, onDataChange, onLost });
+        await reconcile({
+          afterRelaunch,
+          setProcesses,
+          onDataChange,
+          api,
+          onFinalized,
+          onLost,
+        });
       } catch (error) {
         logAndCaptureError("Reconciling downloads failed", error);
       } finally {
@@ -305,5 +337,5 @@ export function useDownloadReconciliation({
       if (state === "active") run(false);
     });
     return () => subscription.remove();
-  }, [setProcesses, onDataChange, t]);
+  }, [setProcesses, onDataChange, api, onFinalized, t]);
 }

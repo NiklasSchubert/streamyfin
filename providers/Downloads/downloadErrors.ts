@@ -60,9 +60,18 @@ export const classifyDownloadError = (error: string): DownloadErrorClass => {
   return { kind: "report", detail: error };
 };
 
-/** Why a download failed, as the user is told: a sentence of home.downloads.failure. */
+/**
+ * Why a download failed, as the user is told: a sentence of home.downloads.failure, or for a
+ * picked subtitle the server did not send, the one a start that failed for it shows.
+ */
 export type DownloadFailureReason = {
-  kind: "conversion" | "refused" | "no_space" | "connection" | "other";
+  kind:
+    | "conversion"
+    | "refused"
+    | "no_space"
+    | "connection"
+    | "subtitle_unavailable"
+    | "other";
   /** The status the server refused the download with. */
   status?: number;
 };

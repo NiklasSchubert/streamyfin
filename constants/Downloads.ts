@@ -28,9 +28,15 @@ export const DOWNLOAD_TAP_REQUEST_TIMEOUT_MS = 30_000;
 export const DOWNLOAD_PLAYBACK_INFO_ATTEMPTS = 3;
 export const DOWNLOAD_PLAYBACK_INFO_RETRY_DELAY_MS = 2_000;
 
-// Waits before each new try of a subtitle download. Jellyfin extracts every subtitle of a file on
-// the first request, which took up to two minutes for a large remux while a request gives up after
-// ten seconds; the tries cover nearly three minutes before a download is given up.
+// The code of an Android download's error when the subtitle the user picked could not be fetched,
+// before its video (SidecarLogic.kt). The native side owns the value; this mirrors it.
+export const DOWNLOAD_ERROR_REQUIRED_SUBTITLE_UNAVAILABLE =
+  "required_subtitle_unavailable";
+
+// Waits before each new try of a subtitle download on iOS; Android's download job tries it with
+// its video's budget (SidecarLogic.kt). Jellyfin extracts every subtitle of a file on the first
+// request, which took up to two minutes for a large remux while a request gives up after ten
+// seconds; the tries cover nearly three minutes before a download is given up.
 export const DOWNLOAD_SUBTITLE_RETRY_DELAYS_MS: readonly number[] = [
   5_000, 15_000, 30_000, 60_000,
 ];
