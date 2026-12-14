@@ -16,7 +16,10 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
-internal interface SegmentedDownloadListener {
+internal interface SegmentedDownloadListener : TransferWaits {
+  /** The job resumed from its checkpoint, which already holds this much. */
+  fun onRestored(bytesCommitted: Long) {}
+
   fun onProgress(bytesCommitted: Long, progress: Double)
   fun onComplete(filePath: String)
   fun onError(error: String)
@@ -285,6 +288,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
       if (saved != null && files.part.length() >= saved.bytesCommitted) {
         Log.i(TAG, "Resuming from checkpoint: taskId=$taskId, nextIndex=${saved.nextIndex}")
         checkpoint = saved
+        listener.onRestored(saved.bytesCommitted)
         listener.onProgress(saved.bytesCommitted, SegmentedDownloadLogic.progress(saved))
         return resume(saved, ResumeCause.RELAUNCH)
       }
@@ -330,7 +334,9 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
           }
           is Fetch.ConnectionLost -> failures++
         }
-        sleepUnlessStopped(SegmentedDownloadLogic.retryDelayMs(failures))
+        val delayMs = SegmentedDownloadLogic.retryDelayMs(failures)
+        listener.retrying(delayMs)
+        sleepUnlessStopped(delayMs)
         awaitNetwork()
       }
     }
@@ -431,6 +437,7 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
       }
       files.rollBackTo(next)
       checkpoint = next
+      if (delayMs > 0) listener.retrying(delayMs)
       sleepUnlessStopped(delayMs)
       awaitNetwork()
       return save(stopEncodes(next, headers))
@@ -465,11 +472,13 @@ internal class SegmentedDownloadEngine(context: Context, private val client: OkH
     }
 
     private fun awaitNetwork() {
+      if (!network.isAvailable) listener.waitingForNetwork()
       while (!network.isAvailable) {
         ensureRunning()
         Thread.sleep(POLL_INTERVAL_MS)
       }
       ensureRunning()
+      listener.resumed()
     }
   }
 }

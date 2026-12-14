@@ -56,6 +56,36 @@ describe("DownloadCard", () => {
     expect(screen.queryByText("4.00 MB/s")).toBeNull();
   });
 
+  // An Android job fetching its subtitles sends no progress, and read as stalled.
+  it("says what the job does instead of calling it stalled", async () => {
+    await render(
+      <DownloadCard
+        process={job({
+          progress: 0,
+          speed: undefined,
+          phase: { stage: "subtitles", index: 1, count: 2 },
+        })}
+      />,
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(DOWNLOAD_STALL_AFTER_MS);
+    });
+
+    expect(screen.getByText("home.downloads.phase.subtitles")).toBeTruthy();
+    expect(screen.queryByText("home.downloads.stalled")).toBeNull();
+  });
+
+  it("still calls a video stalled that stopped sending progress", async () => {
+    await render(<DownloadCard process={job({ phase: { stage: "video" } })} />);
+
+    await act(async () => {
+      jest.advanceTimersByTime(DOWNLOAD_STALL_AFTER_MS);
+    });
+
+    expect(screen.getByText("home.downloads.stalled")).toBeTruthy();
+  });
+
   // A bare 0 from `speed && ...` is text outside <Text>, which React Native refuses to render.
   it("renders a speed of zero without a stray value", async () => {
     await render(<DownloadCard process={job({ speed: 0 })} />);

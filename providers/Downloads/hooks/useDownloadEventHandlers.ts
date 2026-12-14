@@ -11,6 +11,7 @@ import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
   DownloadLogEvent,
+  DownloadPhaseEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "@/modules";
@@ -391,6 +392,19 @@ export function useDownloadEventHandlers({
 
     return () => errorSub.remove();
   }, [updateProcess, removeProcess, t]);
+
+  // The card says what the job does where the notification does: fetching subtitles, waiting for
+  // a network, the server starting a transcode.
+  useEffect(() => {
+    const phaseSub = BackgroundDownloader.addPhaseListener(
+      ({ itemId, stage, index, count, wait }: DownloadPhaseEvent) => {
+        if (!itemId) return;
+        updateProcess(itemId, { phase: { stage, index, count, wait } });
+      },
+    );
+
+    return () => phaseSub.remove();
+  }, [updateProcess]);
 
   // What native decides on its own, like a start put off until the app is back in front, would
   // otherwise only reach adb.

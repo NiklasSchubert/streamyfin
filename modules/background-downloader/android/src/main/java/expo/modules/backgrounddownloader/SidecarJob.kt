@@ -27,15 +27,21 @@ internal class SidecarJob(
     currentCall?.cancel()
   }
 
-  fun download(sidecars: List<Sidecar>): SidecarRun {
+  /** @param onSidecar told the index of each sidecar as its turn comes */
+  fun download(
+    sidecars: List<Sidecar>,
+    waits: TransferWaits = TransferWaits.NONE,
+    onSidecar: (index: Int) -> Unit = {}
+  ): SidecarRun {
     if (sidecars.isEmpty()) return SidecarRun.Done
     val network = NetworkWatcher(connectivity)
     network.register()
     try {
       var serverGaveUp = false
-      for (sidecar in sidecars) {
+      for ((index, sidecar) in sidecars.withIndex()) {
+        onSidecar(index)
         val retries = SidecarRetries(sidecar.required, serverGaveUp, retryDelayMs)
-        val failure = fetch(sidecar, retries, network) ?: continue
+        val failure = fetch(sidecar, retries, network, waits) ?: continue
         SidecarLogic.givenUp(sidecar, failure)?.let { return it }
         Log.w(TAG, "Left out $sidecar: ${redactCredentials(failure)}")
         serverGaveUp = serverGaveUp || retries.gaveUpOnServerErrors
@@ -50,7 +56,7 @@ internal class SidecarJob(
   }
 
   /** @return why the sidecar was given up, null once it is in place */
-  private fun fetch(sidecar: Sidecar, retries: SidecarRetries, network: NetworkWatcher): String? {
+  private fun fetch(sidecar: Sidecar, retries: SidecarRetries, network: NetworkWatcher, waits: TransferWaits): String? {
     val destination = File(sidecar.destinationPath)
     if (destination.exists()) return null
     val part = File("${sidecar.destinationPath}$PART_SUFFIX")
@@ -71,8 +77,9 @@ internal class SidecarJob(
           is SidecarRetry.GiveUp -> return reason
           is SidecarRetry.After -> {
             Log.w(TAG, "$sidecar interrupted, trying again: ${redactCredentials(reason)}")
+            waits.retrying(decision.delayMs)
             sleepUnlessStopped(decision.delayMs)
-            awaitNetwork(network)
+            awaitNetwork(network, waits)
           }
         }
       }
@@ -136,12 +143,14 @@ internal class SidecarJob(
     }
   }
 
-  private fun awaitNetwork(network: NetworkWatcher) {
+  private fun awaitNetwork(network: NetworkWatcher, waits: TransferWaits) {
+    if (!network.isAvailable) waits.waitingForNetwork()
     while (!network.isAvailable) {
       ensureRunning()
       Thread.sleep(POLL_INTERVAL_MS)
     }
     ensureRunning()
+    waits.resumed()
   }
 
   private class Stopped : Exception()

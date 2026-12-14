@@ -714,6 +714,19 @@
         "failed": "Download failed",
         "queued": "Queued"
       },
+      "phase": {
+        "subtitles": "Fetching subtitles, {{index}} of {{total}}",
+        "previews": "Fetching previews, {{index}} of {{total}}",
+        "waiting_for_network": "Waiting for a network…",
+        "retrying": "Connection lost, trying again…",
+        "server_preparing": "The server is preparing the video…",
+        "video": "{{downloaded}} of {{size}} · {{speed}}",
+        "video_measuring": "{{downloaded}} of {{size}}",
+        "video_unknown_size": "{{downloaded}} · {{speed}}",
+        "queued_after": "Queued after this: {{queued}}",
+        "chip_offline": "Offline",
+        "chip_preparing": "Server"
+      },
       "toasts": {
         "you_are_not_allowed_to_download_files": "You are not allowed to download files.",
         "deleted_all_movies_successfully": "Deleted all movies successfully!",

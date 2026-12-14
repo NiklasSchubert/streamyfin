@@ -7,6 +7,7 @@ import { getLinkingConfig } from "expo-router/build/getLinkingConfig";
 import { getRoutes } from "expo-router/build/getRoutes";
 import requireContext from "expo-router/build/testing-library/require-context-ponyfill";
 import { Linking, Platform } from "react-native";
+import { DOWNLOADS_SCREEN_LINK } from "@/constants/Downloads";
 import { stubReactNative } from "@/test-utils/reactNative";
 
 type UrlListener = (event: { url: string }) => Promise<void> | void;
@@ -172,5 +173,20 @@ describe("the app's own links", () => {
     const launchedWith = await linking.getInitialURL?.();
 
     expect(landing(linking, launchedWith).at(-1)?.name).toBe("topshelf/item");
+  });
+});
+
+describe("the download notification", () => {
+  test("opens the downloads screen", async () => {
+    jest
+      .mocked(Linking.getInitialURL)
+      .mockResolvedValueOnce(DOWNLOADS_SCREEN_LINK);
+    const linking = appLinking();
+
+    const launchedWith = await linking.getInitialURL?.();
+
+    expect(landing(linking, launchedWith).map((route) => route.name)).toEqual(
+      expect.arrayContaining(["(home)", "downloads/index"]),
+    );
   });
 });

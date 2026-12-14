@@ -128,3 +128,7 @@ export const DOWNLOAD_VIDEO_CODEC_BITRATE_FACTORS: Readonly<
 
 // Storage key of whether the hint about the download button's long press was shown.
 export const DOWNLOAD_OPTIONS_HINT_SHOWN_KEY = "downloadOptionsHintShown";
+
+// What a tap on an Android download's notification opens: the downloads screen, by the app's own
+// scheme (app.json). utils/appLinking.test.ts shows where it lands.
+export const DOWNLOADS_SCREEN_LINK = "streamyfin://downloads";

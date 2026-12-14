@@ -7,20 +7,22 @@ import { BackgroundDownloader } from "@/modules";
 import type { DownloadActivityMetadata } from "@/modules/background-downloader";
 import { optionsWithOptionalHeaders } from "@/utils/customHeaders";
 import { getItemImage } from "@/utils/getItemImage";
+import { downloadNotificationTexts } from "./downloadPhase";
+import { getNotificationItemName } from "./notifications";
 import { liveActivityPosterFileName } from "./utils";
 
 /**
- * Builds the payload for the iOS download Live Activity.
+ * Builds the payload for the iOS download Live Activity, and the words of the Android download
+ * notification (`DownloadService.kt`).
  *
- * The activity is driven natively from the URLSession delegate, which keeps running after iOS has
- * torn down the JS runtime. Nothing here can therefore be resolved later — every string and the
- * poster file must be in place before the download starts.
- *
- * iOS-only. Android already shows download progress through the foreground service in
- * `modules/background-downloader/android/.../DownloadService.kt`.
+ * Both are driven natively, the activity from the URLSession delegate, which keeps running after
+ * iOS has torn down the JS runtime, the notification from the download job. Nothing here can
+ * therefore be resolved later — every string and the poster file must be in place before the
+ * download starts.
  */
 
 const isSupported = Platform.OS === "ios" && !Platform.isTV;
+const isAndroidPhone = Platform.OS === "android" && !Platform.isTV;
 
 /**
  * Title/subtitle for the activity, matching the phrasing `getNotificationContent` uses for the
@@ -128,7 +130,17 @@ export async function buildDownloadActivityMetadata({
   t: TFunction;
   estimatedTotalBytes?: number;
 }): Promise<DownloadActivityMetadata | undefined> {
-  if (!isSupported || !item.Id) return undefined;
+  if (!item.Id) return undefined;
+  if (isAndroidPhone) {
+    return {
+      itemId: item.Id,
+      title: getNotificationItemName(item),
+      subtitle: "",
+      labels: {},
+      notification: downloadNotificationTexts(t),
+    };
+  }
+  if (!isSupported) return undefined;
 
   const { title, subtitle } = getActivityText(item);
   const posterFileName = await stagePoster(item, api);

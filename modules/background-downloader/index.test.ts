@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 
 const mockNativeModule = {
   enqueueDownload: jest.fn(async (..._args: unknown[]) => 1),
+  addListener: jest.fn(() => ({ remove: () => {} })),
 };
 jest.mock("./src/BackgroundDownloaderModule", () => ({
   __esModule: true,
@@ -46,5 +47,27 @@ describe("enqueueDownload", () => {
   // The iOS module declares four arguments and rejects a call with more.
   it("calls the iOS module with the arguments it declares", async () => {
     expect(await enqueueOn("ios")).toHaveLength(4);
+  });
+});
+
+describe("addPhaseListener", () => {
+  it("follows the Android job's phases", () => {
+    jest.replaceProperty(Platform, "OS", "android");
+
+    BackgroundDownloader.addPhaseListener(() => {});
+
+    expect(mockNativeModule.addListener).toHaveBeenCalledWith(
+      "onDownloadPhase",
+      expect.any(Function),
+    );
+  });
+
+  // The iOS module declares no such event.
+  it("subscribes to nothing on iOS", () => {
+    jest.replaceProperty(Platform, "OS", "ios");
+
+    BackgroundDownloader.addPhaseListener(() => {}).remove();
+
+    expect(mockNativeModule.addListener).not.toHaveBeenCalled();
   });
 });

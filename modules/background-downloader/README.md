@@ -30,6 +30,15 @@ fetches what is missing.
 The queue and the headers live in memory only: after a kill the app enqueues the job again from
 its pending record (`useDownloadReconciliation`).
 
+The notification follows the job's phase (`JobPhaseTracker`, mapped by `JobPresentation`): one
+progress bar in parts for the subtitles, the video and the previews, the video taking nearly all
+of it; what the job does or waits for (a network, its next try after a lost connection with a
+countdown, the server starting a transcode); and the downloads queued behind it. On Android 16 it
+asks to be a Live Update (`POST_PROMOTED_NOTIFICATIONS`): a chip in the status bar with the
+percentage or a short word. Dismissed, it stops asking for that job. A tap opens the downloads
+screen. Its words come translated from the app with the download (`metadata.notification`); the
+English in `NotificationTexts` is only a fallback.
+
 **iOS** (`ios/`): a background `URLSession` for the video, whose queue survives the app
 (`DownloadTaskStore`), and the download Live Activity. It has no segmented mode and takes no
 sidecars: the app fetches subtitles and trickplay sheets in JS before it enqueues the video.
@@ -56,7 +65,8 @@ them is persisted natively.
 
 Events: `onDownloadStarted` (the job began, before its subtitles on Android),
 `onDownloadProgress`, `onDownloadComplete`, `onDownloadError` (with `code` when the app words the
-reason itself) and, Android only, `onDownloadLog` for the app's own log.
+reason itself) and, Android only, `onDownloadPhase` (the stage and the wait the notification
+shows, so the app's card says the same) and `onDownloadLog` for the app's own log.
 
 ## Tests
 

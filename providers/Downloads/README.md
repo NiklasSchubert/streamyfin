@@ -21,6 +21,8 @@ The transfers themselves run in `modules/background-downloader` (see its README)
    it survives the JS runtime. Headers are never stored; they are resolved again on every
    enqueue.
 4. **Events** (`hooks/useDownloadEventHandlers.ts`): matched by the `itemId` native echoes.
+   On Android the job's phase reaches the card (`downloadPhase.ts`), in the words its
+   notification uses, which go to native with the download (`liveActivity.ts`).
    On completion the record becomes a `DownloadedItem` (`finalizePendingDownload`); on Android
    what the job could not fetch is left out of it, read from disk (`sidecarsOnDisk`). A failure
    tells the user why (`downloadErrors.ts`, `notifications.ts`); a required subtitle the server
@@ -44,5 +46,6 @@ The transfers themselves run in `modules/background-downloader` (see its README)
 | `database.ts` | The downloads database in MMKV |
 | `fileOperations.ts` | Cleanup and sizes |
 | `downloadErrors.ts`, `notifications.ts` | What a failure is and how it is told |
-| `liveActivity.ts` | The iOS Live Activity payload |
+| `liveActivity.ts` | The iOS Live Activity payload, and the words of the Android notification |
+| `downloadPhase.ts` | An Android job's phase: its text on the card, its notification's words |
 | `utils.ts` | File name builders |

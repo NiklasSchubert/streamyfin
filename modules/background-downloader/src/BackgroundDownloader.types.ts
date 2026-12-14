@@ -36,6 +36,21 @@ export interface DownloadStartedEvent {
   itemId?: string;
 }
 
+/**
+ * Android only: where a download job is, sent when that changes. The notification says the same.
+ * Within a stage the job can wait: for a network, for its next try after a lost connection, or for
+ * the server to start a transcode.
+ */
+export interface DownloadPhaseEvent {
+  taskId: number;
+  itemId?: string;
+  stage: "subtitles" | "video" | "previews";
+  /** The 1-based subtitle or trickplay sheet being fetched. */
+  index?: number;
+  count?: number;
+  wait?: "network" | "retrying" | "server_preparing";
+}
+
 /** Android only: a native line for the app's own log, such as a start put off until the app is in front. */
 export interface DownloadLogEvent {
   level: "INFO" | "WARN" | "ERROR";
@@ -69,7 +84,30 @@ export interface ActiveDownload {
 }
 
 /**
- * Everything the iOS Live Activity needs in order to render without a JS runtime.
+ * The words of an Android download's notification, translated by the app, with `{name}`
+ * placeholders native fills in. Native falls back to English for a missing one.
+ */
+export interface DownloadNotificationTexts {
+  /** What a tap on the notification opens. */
+  link: string;
+  subtitles: string;
+  video: string;
+  videoMeasuring: string;
+  videoUnknownSize: string;
+  previews: string;
+  waitingForNetwork: string;
+  retrying: string;
+  serverPreparing: string;
+  queuedAfter: string;
+  /** At most seven characters show in the status bar's chip. */
+  chipOffline: string;
+  chipPreparing: string;
+  starting: string;
+}
+
+/**
+ * Everything the iOS Live Activity needs in order to render without a JS runtime, and on Android
+ * what the download's notification says.
  *
  * The activity is driven from the native URLSession delegate, which keeps working when iOS has torn
  * down the JS runtime — so nothing here can be resolved lazily later. In particular `labels` carries
@@ -87,6 +125,8 @@ export interface DownloadActivityMetadata {
   estimatedTotalBytes?: number;
   /** Localized labels keyed by state: `downloading` | `completed` | `failed` | `queued`. */
   labels: Record<string, string>;
+  /** Android: what the download's notification says. `title` is its title there. */
+  notification?: DownloadNotificationTexts;
 }
 
 export interface BackgroundDownloaderModuleType {

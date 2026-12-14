@@ -31,11 +31,12 @@ class OkHttpDownloadManager(private val connectivity: () -> ConnectivityManager?
   // Mutated from the JS thread (start/cancel) and the download threads (their end).
   private val activeDownloads = ConcurrentHashMap<Int, DirectDownload>()
 
-  fun startDownload(
+  internal fun startDownload(
     taskId: Int,
     url: String,
     destinationPath: String,
     headers: Map<String, String>? = null,
+    waits: TransferWaits = TransferWaits.NONE,
     onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit,
     onComplete: (filePath: String) -> Unit,
     onError: (error: String) -> Unit
@@ -46,6 +47,7 @@ class OkHttpDownloadManager(private val connectivity: () -> ConnectivityManager?
       url,
       DirectDownloadFiles(destinationPath),
       headers.orEmpty(),
+      waits,
       onProgress,
       onComplete,
       onError
@@ -92,6 +94,7 @@ class OkHttpDownloadManager(private val connectivity: () -> ConnectivityManager?
     private val url: String,
     private val files: DirectDownloadFiles,
     private val headers: Map<String, String>,
+    private val waits: TransferWaits,
     private val onProgress: (bytesWritten: Long, totalBytes: Long) -> Unit,
     private val onComplete: (filePath: String) -> Unit,
     private val onError: (error: String) -> Unit
@@ -154,7 +157,9 @@ class OkHttpDownloadManager(private val connectivity: () -> ConnectivityManager?
             failures = if (progressed) 1 else failures + 1
             if (failures >= DirectDownloadLogic.MAX_FAILURES_WITHOUT_PROGRESS) throw Failure(attempt.message)
             Log.w(TAG, "Download interrupted, continuing: taskId=$taskId, ${redactCredentials(attempt.message)}")
-            sleepUnlessStopped(SegmentedDownloadLogic.retryDelayMs(failures))
+            val delayMs = SegmentedDownloadLogic.retryDelayMs(failures)
+            waits.retrying(delayMs)
+            sleepUnlessStopped(delayMs)
             awaitNetwork()
           }
         }
@@ -250,11 +255,13 @@ class OkHttpDownloadManager(private val connectivity: () -> ConnectivityManager?
     }
 
     private fun awaitNetwork() {
+      if (!network.isAvailable) waits.waitingForNetwork()
       while (!network.isAvailable) {
         ensureRunning()
         Thread.sleep(POLL_INTERVAL_MS)
       }
       ensureRunning()
+      waits.resumed()
     }
   }
 

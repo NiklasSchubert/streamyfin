@@ -51,7 +51,7 @@ export function getNotificationContent(
 }
 
 /** An episode with its number and series, a movie with its year. */
-function getNotificationItemName(item: BaseItemDto): string {
+export function getNotificationItemName(item: BaseItemDto): string {
   if (item.Type === "Episode") {
     const season = item.ParentIndexNumber
       ? String(item.ParentIndexNumber).padStart(2, "0")

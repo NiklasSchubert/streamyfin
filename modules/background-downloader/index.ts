@@ -6,6 +6,8 @@ import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
   DownloadLogEvent,
+  DownloadNotificationTexts,
+  DownloadPhaseEvent,
   DownloadProgressEvent,
   DownloadSidecar,
   DownloadStartedEvent,
@@ -94,6 +96,11 @@ export interface BackgroundDownloader {
   /** Android only; never fires elsewhere. */
   addLogListener(
     listener: (event: DownloadLogEvent) => void,
+  ): EventSubscription;
+
+  /** Android only; never fires elsewhere. */
+  addPhaseListener(
+    listener: (event: DownloadPhaseEvent) => void,
   ): EventSubscription;
 }
 
@@ -238,6 +245,13 @@ const BackgroundDownloader: BackgroundDownloader = {
     if (Platform.OS !== "android") return { remove: () => {} };
     return BackgroundDownloaderModule.addListener("onDownloadLog", listener);
   },
+
+  addPhaseListener(
+    listener: (event: DownloadPhaseEvent) => void,
+  ): EventSubscription {
+    if (Platform.OS !== "android") return { remove: () => {} };
+    return BackgroundDownloaderModule.addListener("onDownloadPhase", listener);
+  },
 };
 
 export default BackgroundDownloader;
@@ -248,6 +262,8 @@ export type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
   DownloadLogEvent,
+  DownloadNotificationTexts,
+  DownloadPhaseEvent,
   DownloadProgressEvent,
   DownloadSidecar,
   DownloadStartedEvent,

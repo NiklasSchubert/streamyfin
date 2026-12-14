@@ -2,7 +2,7 @@ import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import type { TFunction } from "i18next";
 import { fakeFiles } from "@/test-utils/fileSystem";
 import { makeApi } from "@/test-utils/jellyfinApi";
-import { stubReactNative } from "@/test-utils/reactNative";
+import { requireOnPlatform, stubReactNative } from "@/test-utils/reactNative";
 
 // The Live Activity only exists on the iPhone and the iPad.
 stubReactNative({ OS: "ios", isTV: false });
@@ -87,4 +87,40 @@ describe("the poster staged for the download Live Activity", () => {
       expect(metadata?.posterFileName).toBe(name);
     },
   );
+});
+
+describe("the words of the Android download notification", () => {
+  const loadOnAndroid = () =>
+    requireOnPlatform(
+      { OS: "android" },
+      () => require("./liveActivity") as typeof import("./liveActivity"),
+    );
+
+  // The notification said "Downloading video" in English, for every download.
+  it("names the item and carries the app's words for every phase", async () => {
+    const metadata = await loadOnAndroid().buildDownloadActivityMetadata({
+      item: {
+        Id: "item-1",
+        Type: "Episode",
+        Name: "Pilot",
+        SeriesName: "Lost",
+        ParentIndexNumber: 1,
+        IndexNumber: 1,
+      },
+      api,
+      t,
+    });
+
+    expect(metadata).toMatchObject({
+      itemId: "item-1",
+      title: "Pilot - [S01E01] (Lost)",
+      notification: expect.objectContaining({
+        link: "streamyfin://downloads",
+        subtitles: "home.downloads.phase.subtitles",
+        waitingForNetwork: "home.downloads.phase.waiting_for_network",
+      }),
+    });
+    // Android has no Live Activity to stage a poster for.
+    expect(fakeFiles.downloads()).toEqual([]);
+  });
 });

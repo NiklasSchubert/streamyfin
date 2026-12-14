@@ -3,6 +3,7 @@ import type {
   MediaSourceInfo,
 } from "@jellyfin/sdk/lib/generated-client/models";
 import { Bitrate } from "@/components/BitrateSelector";
+import type { DownloadPhase } from "./downloadPhase";
 
 /**
  * Represents the data for downloaded trickplay files.
@@ -156,4 +157,6 @@ export type JobStatus = {
   audioStreamIndex?: number;
   /** The subtitle stream index selected for this download */
   subtitleStreamIndex?: number;
+  /** Android: where the native job is, as its notification says */
+  phase?: DownloadPhase;
 };

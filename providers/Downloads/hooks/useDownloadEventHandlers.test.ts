@@ -5,6 +5,7 @@ import type {
   DownloadCompleteEvent,
   DownloadErrorEvent,
   DownloadLogEvent,
+  DownloadPhaseEvent,
   DownloadProgressEvent,
   DownloadStartedEvent,
 } from "@/modules";
@@ -20,6 +21,7 @@ const mockListeners: {
   complete?: (event: DownloadCompleteEvent) => Promise<void>;
   error?: (event: DownloadErrorEvent) => Promise<void>;
   log?: (event: DownloadLogEvent) => void;
+  phase?: (event: DownloadPhaseEvent) => void;
 } = {};
 const mockCancelDownload = jest.fn();
 const mockCancelSegmentedDownload = jest.fn();
@@ -46,6 +48,10 @@ jest.mock("@/modules", () => ({
     },
     addLogListener: (listener: typeof mockListeners.log) => {
       mockListeners.log = listener;
+      return { remove: () => {} };
+    },
+    addPhaseListener: (listener: typeof mockListeners.phase) => {
+      mockListeners.phase = listener;
       return { remove: () => {} };
     },
   },
@@ -432,6 +438,27 @@ describe("a download that fails", () => {
       expect.any(Function),
       { kind: "other" },
     );
+  });
+});
+
+describe("a job's phase", () => {
+  // A download fetching its subtitles or waiting for a network showed "Waiting for data".
+  it("goes on the download's card", async () => {
+    const updateProcess = jest.fn();
+    const phase = await listenerFor("phase", jest.fn(), { updateProcess });
+
+    phase({
+      taskId: 7,
+      itemId: "item-1",
+      stage: "subtitles",
+      index: 1,
+      count: 2,
+      wait: "network",
+    });
+
+    expect(updateProcess).toHaveBeenCalledWith("item-1", {
+      phase: { stage: "subtitles", index: 1, count: 2, wait: "network" },
+    });
   });
 });
 

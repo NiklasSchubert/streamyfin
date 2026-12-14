@@ -130,6 +130,26 @@ class SidecarJobTest {
     assertEquals(1, requests.count { it == "/de.srt" })
   }
 
+  // The notification and the app's card said nothing while a subtitle was tried again.
+  @Test
+  fun tellsWhichFileItIsOnAndWhenItWaitsToTryAgain() {
+    answer("/en.srt", 503, 200)
+    val calls = mutableListOf<String>()
+    val waits = object : TransferWaits {
+      override fun retrying(delayMs: Long) {
+        calls.add("retrying")
+      }
+
+      override fun resumed() {
+        calls.add("resumed")
+      }
+    }
+
+    job().download(listOf(sidecar("/en.srt"), sidecar("/fr.srt")), waits) { calls.add("sidecar $it") }
+
+    assertEquals(listOf("sidecar 0", "retrying", "resumed", "sidecar 1"), calls)
+  }
+
   @Test
   fun stopsBeforeAnyRequestOnceStopped() {
     val job = job()

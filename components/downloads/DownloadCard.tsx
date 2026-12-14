@@ -13,6 +13,7 @@ import { Text } from "@/components/common/Text";
 import useRouter from "@/hooks/useAppRouter";
 import { useNetworkAwareQueryClient } from "@/hooks/useNetworkAwareQueryClient";
 import { useDownload } from "@/providers/DownloadProvider";
+import { downloadPhaseText } from "@/providers/Downloads/downloadPhase";
 import { calculateSmoothedETA } from "@/providers/Downloads/hooks/useDownloadSpeedCalculator";
 import { useDownloadStalled } from "@/providers/Downloads/hooks/useDownloadStalled";
 import { JobStatus } from "@/providers/Downloads/types";
@@ -120,6 +121,9 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
     return null;
   }
 
+  // A job fetching its subtitles or waiting for a network sends no progress, and says so itself.
+  const phaseText = downloadPhaseText(process.phase, t);
+  const showsStalled = isStalled && !phaseText;
   const activeSpeed =
     !isStalled && (process.speed ?? 0) > 0 ? process.speed : undefined;
   const activeEta = !isStalled ? eta : null;
@@ -206,7 +210,10 @@ export const DownloadCard = ({ process, ...props }: DownloadCardProps) => {
             {/* No fragment here: NativeWind 2 spaces gap-x by cloning each direct
                 child with a style, and a fragment cannot take one. */}
             <View className='flex flex-row items-center gap-x-2 mt-0.5'>
-              {isStalled && (
+              {phaseText && (
+                <Text className='text-xs text-neutral-300'>{phaseText}</Text>
+              )}
+              {showsStalled && (
                 <Text className='text-xs text-yellow-400'>
                   {t("home.downloads.stalled")}
                 </Text>
